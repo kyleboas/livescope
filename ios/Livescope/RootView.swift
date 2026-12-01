@@ -35,7 +35,7 @@ struct RootView: View {
                 if tall {
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        SidePanel(most: min(full.height * 0.55, 520) - ins.bottom).closesPopup().padding(.bottom, ins.bottom)
+                        SidePanel(most: min(full.height * 0.55, 520) - ins.bottom, under: ins.bottom).closesPopup()
                             .frame(maxWidth: .infinity).background(UI.card)
                             .clipShape(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
                             .shadow(color: .black.opacity(0.5), radius: 12, y: -8)

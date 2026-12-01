@@ -146,6 +146,7 @@ private func hh(_ t: Double) -> String { pad(UTC(t).h, 2) }
 
 struct BoardView: View {
     let most: CGFloat
+    var under: CGFloat = 0
     @Environment(Store.self) private var store
     @State private var hour: Double?                      // the one tapped in the chart, else the busiest
 
@@ -154,8 +155,8 @@ struct BoardView: View {
         Group {
             if b.inside, let h = store.home { one(b, h) } else { list(b).padding(.top, 9) }
         }
-        .padding(.bottom, 6)
-        .frame(height: most, alignment: .top).frame(maxWidth: .infinity)
+        .contentMargins(.bottom, under + 6, for: .scrollContent)
+        .frame(height: most + under, alignment: .top).frame(maxWidth: .infinity)
         .background(UI.card)
         .onChange(of: store.home?.id) { hour = nil }
         .onChange(of: b.inside) { hour = nil }

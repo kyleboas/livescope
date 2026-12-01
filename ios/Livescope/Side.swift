@@ -4,22 +4,25 @@ import SwiftUI
 /// replayed flight's profile.
 struct SidePanel: View {
     let most: CGFloat                                     // as tall as it may be
+    var under: CGFloat = 0                                // and the home indicator's room below, which it scrolls behind
     @Environment(Store.self) private var store
 
     var body: some View {
         let fh = store.prefGen >= 0 && store.pref("prof") ? store.rp.flatMap { r in r.fh.map { (r, $0) } } : nil
         let room = max(80, most - (fh == nil ? 0 : 237))
+        let under = fh == nil ? under : 0
         VStack(spacing: 0) {
             if store.boardShown {
-                BoardView(most: room)
+                BoardView(most: room, under: under)
             } else {
                 ScrollViewReader { sc in
-                    FitScroll(most: room) { Card(sc: sc).frame(maxWidth: .infinity, alignment: .leading) }
+                    FitScroll(most: room + under) { Card(sc: sc).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, under) }
                 }.background(UI.card)
-                Rectangle().fill(UI.line).frame(height: 1)
+                if under == 0 { Rectangle().fill(UI.line).frame(height: 1) }
             }
             if let (rp, f) = fh { Profile(rp: rp, fh: f).frame(height: 236); Rectangle().fill(UI.line).frame(height: 1) }
         }
+        .padding(.bottom, self.under - under)
         .font(T.body).foregroundStyle(UI.fg2).tint(UI.link)
         .environment(\.openURL, OpenURLAction { u in
             if u.host()?.hasSuffix("liveatc.net") == true { return .systemAction }      // in Safari, so it plays on back in the app
@@ -67,15 +70,24 @@ struct Wrap: SwiftUI.Layout {
 struct PanelHead: View {
     let title: String, sub: String
     var size: CGFloat = 22
+    var note = ""                                         // beside the title
     var back: (() -> Void)? = nil
+    var board: (() -> Void)? = nil
     let close: () -> Void
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             if let back { button(.left, 20, UI.fg, "All airports", back) }
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(T.font(size, .semibold)).foregroundStyle(UI.fg).accessibilityAddTraits(.isHeader)
+                (tx(title, UI.fg).font(T.font(size, .semibold)) + tx(note.isEmpty ? "" : "  " + note, UI.dim).font(T.body))
+                    .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
                 if !sub.isEmpty { Text(sub).font(T.body).foregroundStyle(UI.dim).flows() }
             }.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
+            if let board {
+                Button(action: board) {
+                    HStack(spacing: 4) { Text("Board").font(T.font(15, .semibold)); Icon(name: .right, size: 14) }
+                        .foregroundStyle(UI.link).padding(.horizontal, 8).frame(height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Departures and arrivals board")
+            }
             button(.x, 18, UI.dim, "Close", close)
         }
         .padding(.leading, back == nil ? 20 : 4).padding(.trailing, 8).padding(.top, 4).padding(.bottom, 8)
@@ -95,7 +107,7 @@ struct Tabs: View {
             ForEach(names, id: \.self) { n in
                 Button { pick(n) } label: {
                     Text(n).font(T.font(14, .semibold)).foregroundStyle(n == on ? UI.fg : UI.dim).lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: 38)
                         .overlay(alignment: .bottom) { if n == on { Rectangle().fill(UI.fg).frame(height: 2) } }
                         .contentShape(Rectangle().inset(by: -8))
                 }.buttonStyle(.plain).accessibilityAddTraits(n == on ? .isSelected : [])
@@ -130,7 +142,7 @@ private struct Head: View {
     let s: String
     init(_ s: String) { self.s = s }
     var body: some View {
-        Text(s).font(T.small).foregroundStyle(UI.dim).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+        Text(s).font(T.small).foregroundStyle(UI.dim).padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 2).accessibilityAddTraits(.isHeader)
     }
 }
 /// A row: a title, perhaps a line under it, and its value or where it goes on the right.
@@ -194,7 +206,7 @@ private struct AircraftCard: View {
             stat(a.ground ? "–" : (a.vs > 0 ? "+" : "") + g(a.vs) + " fpm", "Vertical")
             stat(g(a.gs) + " kt", "Speed")
             stat(pad(Int(a.hdg.rounded()), 3) + "°", "True track")
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+        }.padding(.horizontal, 20).padding(.bottom, 4)
         notes
         if names.count > 1 {
             Tabbed(names: names, on: on, sc: sc, pick: { tab = $0 }) {
@@ -432,13 +444,9 @@ private struct AirportCard: View {
         let _ = store.tick
         let names = ["Weather", "Radio"] + (h.country == "US" ? ["Procedures"] : []) + (FAA_CC.contains(h.country) ? ["Charts"] : [])
         let on = names.contains(tab) ? tab : names[0]
-        PanelHead(title: h.id, sub: h.name) { store.closeCard() }
-        Text((h.iata.isEmpty ? "" : h.iata + " · ") + [h.city, h.country].filter { !$0.isEmpty }.joined(separator: ", ") + " · elev \(commas(h.elev)) ft · rings every 10 nm")
-            .foregroundStyle(UI.dim).flows().padding(.horizontal, 20).padding(.bottom, 12)
+        PanelHead(title: h.id, sub: h.name.hasSuffix(" Airport") ? String(h.name.dropLast(8)) : h.name,
+                  note: (h.iata.isEmpty ? "" : h.iata + " · ") + "\(commas(h.elev)) ft", board: { store.openBoard(h, fly: false) }) { store.closeCard() }
         inUse
-        Button { store.openBoard(h, fly: false) } label: {
-            Line(title: "Departures and arrivals board", col: UI.link) { Icon(name: .right, size: 16).foregroundStyle(UI.dim) }
-        }.buttonStyle(LineStyle()).accessibilityLabel("Departures and arrivals board")
         Tabbed(names: names, on: on, sc: sc, pick: { tab = $0 }) {
             switch on {
             case "Radio": radio
@@ -459,7 +467,7 @@ private struct AirportCard: View {
             Wrap(h: 20, v: 10) {
                 if !land.isEmpty { stat(land, "Landing" + (same.isEmpty ? "" : " (\(same))") + ", per ATIS") }
                 if !dep.isEmpty { stat(dep, "Departing, per ATIS") }
-            }.padding(.horizontal, 20).padding(.bottom, 8)
+            }.padding(.horizontal, 20).padding(.bottom, 4)
         }
     }
     private func stat(_ v: String, _ name: String) -> some View {
@@ -469,7 +477,7 @@ private struct AirportCard: View {
         }.accessibilityElement(children: .combine)
     }
 
-    private func note(_ s: String) -> some View { Text(s).foregroundStyle(UI.dim).flows().padding(.horizontal, 20).padding(.top, 16) }
+    private func note(_ s: String) -> some View { Text(s).foregroundStyle(UI.dim).flows().padding(.horizontal, 20).padding(.top, 12) }
     private func para(_ s: String) -> some View { Text(s).textSelection(.enabled).flows().padding(.horizontal, 20) }
 
     @ViewBuilder private var weather: some View {
@@ -481,6 +489,7 @@ private struct AirportCard: View {
             }
             if d.items.isEmpty { note(h.country == "US" ? "No D-ATIS published for this airport." : "ATIS text is only available for US airports (FAA D-ATIS).") }
         } else { note("loading…") }
+        note(([[h.city, h.country].filter { !$0.isEmpty }.joined(separator: ", ")].filter { !$0.isEmpty } + ["rings every 10 nm"]).joined(separator: " · "))
     }
 
     @ViewBuilder private var radio: some View {
