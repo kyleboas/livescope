@@ -1,0 +1,2 @@
+// Your Apple team, kept out of git: DEVELOPMENT_TEAM = … in Local.xcconfig
+#include? "Local.xcconfig"

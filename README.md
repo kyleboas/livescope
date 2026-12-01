@@ -171,6 +171,7 @@ history.py     each aircraft's flights over the last 48 h, from the world record
 board.py       an airport's departures and arrivals board and its movements by the hour (TFMS, and the world recording)
 swim.py        FAA SWIM flight data: the SCDS queue (Solace's Python API) and TFMS flight plans by callsign
 tools/         swim_capture.py: saves a few minutes of a SWIM feed to look at
+ios/           the scope as a native iPhone and iPad app (see its README)
 ```
 
 ATIS and METARs come from scope's `scope/weather.py`. Not for navigation. Data sources: [NOTICE.md](NOTICE.md). MIT ([LICENSE](LICENSE)).
