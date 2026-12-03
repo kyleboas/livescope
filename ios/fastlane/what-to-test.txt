@@ -1,0 +1,6 @@
+livescope is live air traffic on a scope, with weather, airports and radio, for anywhere. Please try:
+- Pan and zoom the scope, tap an aircraft, and look through its Flight, History and Details tabs.
+- Replay one of its past flights with the play button.
+- Tap an airport: Weather, Radio, Procedures and Charts, and its departures and arrivals board.
+- The menu at the bottom: layers, the altitude filter, and timelapse.
+- Turning the phone or iPad to landscape.
