@@ -1,3 +1,6 @@
 Livescope.xcodeproj/
 build/
 Local.xcconfig
+vendor/
+fastlane/README.md
+fastlane/report.xml
