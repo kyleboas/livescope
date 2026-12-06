@@ -42,7 +42,7 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   its name, owner/operator, year built, country of registration, category, barometric and GPS altitude,
   ground/indicated/true speed and Mach, track and headings, roll, wind and air temperature, autopilot
   settings (selected altitude and heading, modes, QNH), signal (source, last seen, messages, RSSI) and
-  accuracy (NACp, NIC, SIL ...), with a planespotters.net photo. IAS, Mach, wind and the like only come
+  accuracy (NACp, NIC, SIL ...). IAS, Mach, wind and the like only come
   from aircraft that send them (mostly over Europe).
   - For flights to, from or over the US (with FAA SWIM set up), the card also shows the filed flight plan:
     airports and route text, e.g. `KORD..NOONY..OBH..CHESZ.Q88.HAKMN.ANJLL4.KLAX`. The map draws it as a

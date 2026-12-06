@@ -28,8 +28,6 @@ GAP_S = 0.4            # and upstream requests are spaced at least this far apar
 EMERG = ("7500", "7600", "7700")
 HEX_URLS = (("adsb.lol", "https://api.adsb.lol/v2/hex/{}"), ("adsb.fi", "https://opendata.adsb.fi/api/v2/hex/{}"))
 HEX_RE = re.compile(r"~?[0-9a-f]{6}")
-PHOTO_URL = "https://api.planespotters.net/pub/photos/{}/{}"
-PHOTO_UA = "livescope/1 (+https://livescope.kyleboas.com)"
 DB_KEYS = ("desc", "ownOp", "year")      # from the feed's aircraft database: adsb.fi sends them, adsb.lol doesn't
 
 
@@ -85,7 +83,6 @@ class Traffic:
         self.db = {}               # hex -> (time, {desc, ownOp, year}) looked up on adsb.fi
         self.db_lock, self.db_last = threading.Lock(), -1e9
         self.lookup = Lookup()
-        self.photos = {}           # hex -> (time, {src, link, by} or None, or "asking")
 
     def fetch(self, lat, lon, nm):
         for name, url in SOURCES:
@@ -181,37 +178,6 @@ class Traffic:
         threading.Thread(target=ask, daemon=True).start()
         return {}
 
-    def photo(self, hx, reg):
-        """an aircraft's photo from planespotters.net (by address, else registration), looked up once a day (waited for up to 1.5 s, then left to finish in the background)"""
-        hit = self.photos.get(hx)
-        if hit and (hit[1] == "asking" or time.time() - hit[0] < (86400 if hit[1] else 3600)):
-            return hit[1] if hit[1] != "asking" else None
-        if len(self.photos) > 20000:
-            self.photos.clear()
-        self.photos[hx] = (time.time(), "asking")
-
-        def ask():
-            out = None
-            for kind, key in (("hex", hx), ("reg", reg)):
-                if not key:
-                    continue
-                try:
-                    req = urllib.request.Request(PHOTO_URL.format(kind, urllib.parse.quote(key)), headers={"User-Agent": PHOTO_UA})
-                    with urllib.request.urlopen(req, timeout=6) as r:
-                        p = (json.load(r).get("photos") or [None])[0]
-                except Exception:  # noqa: BLE001 - no photo this time
-                    p = None
-                t = p and (p.get("thumbnail_large") or p.get("thumbnail"))
-                if t and t.get("src"):
-                    out = {"src": t["src"], "link": p.get("link") or "", "by": p.get("photographer") or ""}
-                    break
-            self.photos[hx] = (time.time(), out)
-        th = threading.Thread(target=ask, daemon=True)
-        th.start()
-        th.join(1.5)                   # usually ~0.1 s: answer with the photo rather than make the page ask again
-        hit = self.photos.get(hx)
-        return hit[1] if hit and hit[1] != "asking" else None
-
     def detail(self, s):
         """/api/live/aircraft?hex=: everything the feed says about one aircraft, for its card"""
         hx = s("hex", 7).lower()
@@ -228,8 +194,7 @@ class Traffic:
         ac = {k: v for k, v in a.items() if k not in ("dst", "dir", "lat", "lon", "desc", "ownOp", "year")}
         c = self.lookup.country(hx.lstrip("~")) if not hx.startswith("~") else None
         return {"ok": True, "hex": hx, "t": round(t, 1), "src": src, "ac": ac, "db": self.owner(hx, a),
-                "country": c, "typeinfo": self.lookup.type(a.get("t")),
-                "photo": self.photo(hx, (a.get("r") or "").strip()) if not hx.startswith("~") else None}
+                "country": c, "typeinfo": self.lookup.type(a.get("t"))}
 
 
 

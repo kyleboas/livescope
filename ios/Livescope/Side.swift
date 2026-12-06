@@ -254,7 +254,6 @@ private struct AircraftCard: View {
         } else if let r = store.route(a) {
             route(r.from, r.to, (r.filed ? "Filed flight plan" : "Scheduled route") + (store.routeFits(a, r) ? "" : ", but it doesn't fit where it is"))
         }
-        if store.rp == nil, let d = store.detail, d.id == a.id { Photo(p: obj(d.j["photo"])) }
         VStack(spacing: 0) {
             Line(title: "Squawk") { Text(a.sq.isEmpty ? "----" : a.sq) }
             Line(title: "Position") { Text("\(fix(p.lat, 3)), \(fix(p.lon, 3))") }
@@ -276,23 +275,6 @@ private struct AircraftCard: View {
         Go(title: "adsb.lol", url: "https://adsb.lol/?icao=" + h).padding(.top, 4)
         Go(title: "ADS-B Exchange", url: "https://globe.adsbexchange.com/?icao=" + h)
         if !a.reg.isEmpty { Go(title: "FlightAware", url: "https://www.flightaware.com/resources/registration/" + esc(a.reg)) }
-    }
-}
-
-/// Its photo, from planespotters.net: whole, with the photographer's name, and a link to its page there.
-private struct Photo: View {
-    let p: Obj
-    @Environment(\.openURL) private var open
-    var body: some View {
-        if let src = URL(string: str(p["src"])), src.scheme == "https" {
-            Button { if let u = URL(string: str(p["link"])), u.scheme == "https" { open(u) } } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    AsyncImage(url: src) { im in im.resizable().scaledToFit() } placeholder: { UI.alt.aspectRatio(1.5, contentMode: .fit) }
-                        .frame(maxWidth: 420, alignment: .leading).clipShape(RoundedRectangle(cornerRadius: 12))
-                    Text("© \(str(p["by"]).isEmpty ? "unknown" : str(p["by"])) · planespotters.net ↗").font(T.small).foregroundStyle(UI.dim)
-                }
-            }.buttonStyle(.plain).padding(.horizontal, 20).padding(.top, 14)
-        }
     }
 }
 
