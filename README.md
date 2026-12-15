@@ -37,7 +37,7 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   streams play fine but their terms forbid third-party use, so add theirs only with their permission.
 - **Ground maps:** zoomed in to an airport (GND / FLD), its taxiways, aprons, terminals and gates come
   from OpenStreetMap. The server fetches them once through Overpass, in the background, and caches them
-  for 30 days in `livedata/ground/`. Taxiing aircraft leave history trails.
+  for 30 days in `livedata/ground/`. Zoomed in, the scope takes an ASDE-X look: a grey field, navy taxiways, blue buildings, black runways, airplanes pointing along their track (cargo orange, airport vehicles purple), and no trails behind aircraft on the ground.
 - **Aircraft card:** click an aircraft for everything the feed has on it, as on ADS-B Exchange: type and
   its name, owner/operator, year built, country of registration, category, barometric and GPS altitude,
   ground/indicated/true speed and Mach, track and headings, roll, wind and air temperature, autopilot
