@@ -7,7 +7,7 @@ import hazards
 import history
 import liveatc
 import swim
-import timelapse
+import recent
 from scope.weather import Atis
 
 SITE = {
@@ -51,11 +51,11 @@ def providers(airports=None):
     fl = flights()
     routes, traffic = adsb.Routes(fl, airports), adsb.Traffic()
     world = adsb.World(routes, fl)
-    tl = timelapse.Timelapse(traffic, adsb.MAX_NM, world)
+    tl = recent.Recent(world)
     ships = boats.Boats()
     hist = history.History(tl, airports)
     return {"traffic": traffic, "world": world, "routes": routes, "atis": Atis(),
-            "max_nm": adsb.MAX_NM, "features": ["timelapse", "aircraft", "acars", "boats", "wx", "history", "listen", "board", "liveatc"] + (["fplan"] if fl else []),
-            "endpoints": {"timelapse": tl.endpoint, "aircraft": traffic.detail, "boats": ships.get, "wx": hazards.Hazards().get, "acars": acars.Acars().endpoint, "liveatc": liveatc.LiveAtc().endpoint,
+            "max_nm": adsb.MAX_NM, "features": ["aircraft", "acars", "boats", "wx", "history", "listen", "board", "liveatc"] + (["fplan"] if fl else []),
+            "endpoints": {"aircraft": traffic.detail, "boats": ships.get, "wx": hazards.Hazards().get, "acars": acars.Acars().endpoint, "liveatc": liveatc.LiveAtc().endpoint,
                           "history": hist.endpoint, "board": board.Board(hist, airports, fl, routes).endpoint,
                           **({"fplan": lambda s: fl.plan(s("cs", 8))} if fl else {})}}

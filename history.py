@@ -1,5 +1,5 @@
 """Flight history: any aircraft's flights over the last two days, from the world recording livescope keeps anyway
-(timelapse's "recent", OpenSky's worldwide snapshot every 90 s, or 15 min without an OpenSky API client), for the
+(recent.py: OpenSky's worldwide snapshot every 90 s, or 15 min without an OpenSky API client), for the
 aircraft card's list and the scope's replay.
 
 /api/live/history?hex=  ->  {ok, hex, t, every_s, keep_h, flights:[{t0, t1, cs, from, to, top, gnd, live, pts}]}, oldest first
@@ -8,7 +8,7 @@ aircraft card's list and the scope's replay.
     '' when it wasn't near one; top: its highest altitude; gnd: it never left the ground; live: still flying.
 
 Reading every snapshot for one aircraft would mean unpacking gigabytes, so each finished hour of the recording is
-indexed once (in the background) into <timelapse dir>/recent-index/<hour>.gz: one gzip member per shard (the
+indexed once (in the background) into <recording dir>/recent-index/<hour>.gz: one gzip member per shard (the
 address's last two hex digits), each line [hex, [point, ...]], and <hour>.json giving each shard's [offset, length].
 A lookup reads one small member per hour, plus the hour still being recorded straight from its snapshots.
 """
@@ -25,7 +25,7 @@ from collections import Counter, defaultdict
 
 from adsb import HEX_RE
 from scope.core import gc_nm
-from timelapse import ROLL_H, ROLL_ID
+from recent import ROLL_H, ROLL_ID
 
 FRESH_S = 60            # an aircraft's answer is reused for this long
 TAXI_S = 25 * 60        # ground time kept before a takeoff and after a landing; a longer stay on the ground is parked
@@ -265,9 +265,9 @@ class History:
                     continue
                 rows = self.recording(hr, hx)
             got += rows
-        rec = self.tl.recs.get(ROLL_ID) or {}
+        rec = self.tl.rec
         out = {"ok": True, "hex": hx, "t": round(now, 1), "src": "OpenSky", "keep_h": ROLL_H, "first": rec.get("first"),
-               "every_s": self.tl.world.every if self.tl.world else None, "flights": self.flights(got, now),
+               "every_s": self.tl.world.every, "flights": self.flights(got, now),
                **({"indexing_h": waiting} if waiting else {})}
         if len(self.cache) > 500:
             self.cache = {k: v for k, v in self.cache.items() if now - v[0] < FRESH_S}
@@ -321,7 +321,7 @@ class Around:
         if not pts:
             return {"ok": True, "frames": []}
         ts = [p[0] for p in pts]
-        every_s = (self.h.tl.world.every if self.h.tl.world else 90) or 90
+        every_s = self.h.tl.world.every or 90
         every = max(1, -(-int((t1 - t0) / every_s + 1) // self.MAX_FRAMES))
         frames, i = [], 0
         dlat = nm / 60
