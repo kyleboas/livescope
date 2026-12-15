@@ -44,9 +44,12 @@ def credential(name):
     return os.environ.get(name.upper().replace("-", "_"), "").strip()
 
 
+AREAS = ((15, 0.05), (30, 0.1), (60, 0.2), (90, 0.25), (120, 0.4), (180, 0.5), (MAX_NM, 1.0))   # radius nm, grid step °
+# (scope's page asks on this grid, its LIVE_GRID, so its asks repeat and Cloudflare can answer most of them)
+
+
 def area_key(lat, lon, nm):
-    nm = next(b for b in (15, 30, 60, 120, 180, MAX_NM) if nm <= b or b == MAX_NM)
-    step = 0.1 if nm <= 30 else 0.25 if nm <= 60 else 0.5 if nm <= 120 else 1.0
+    nm, step = next(a for a in AREAS if nm <= a[0] or a[0] == MAX_NM)
     lat = max(-89.0, min(89.0, round(lat / step) * step))
     lon = (round(lon / step) * step + 540) % 360 - 180
     return round(lat, 3), round(lon, 3), nm
@@ -78,6 +81,7 @@ class Traffic:
     def __init__(self):
         self.lock = threading.Lock()
         self.cache = {}            # key -> (monotonic time, state)
+        self.inflight = {}         # key -> Event, set when that area's fetch is done
         self.last = -1e9
         self.raw = {}              # hex -> (feed time, feed name, the feed's whole record): for one aircraft's card
         self.db = {}               # hex -> (time, {desc, ownOp, year}) looked up on adsb.fi
@@ -97,32 +101,53 @@ class Traffic:
         return None, None, None
 
     def get(self, lat, lon, nm):
+        """an area's traffic. The lock is held only to look at the cache and book an upstream slot, never while
+        a feed is asked, so an area that is still fresh (or being fetched, with an older answer to give) is
+        answered at once whatever the feeds are doing"""
         key = area_key(lat, lon, nm)
         with self.lock:
             hit = self.cache.get(key)
             if hit and time.monotonic() - hit[0] < FRESH_S:
                 return hit[1]
-            wait = self.last + GAP_S - time.monotonic()
-            if wait > 0:
-                if hit:
+            busy = self.inflight.get(key)
+            if busy is None:
+                wait = self.last + GAP_S - time.monotonic()
+                if wait > 0 and hit:
                     return hit[1]
-                time.sleep(wait)
-            self.last = time.monotonic()
+                self.last = time.monotonic() + max(0.0, wait)        # this area's upstream slot
+                busy = self.inflight[key] = threading.Event()
+                mine = True
+            elif hit:
+                return hit[1]
+            else:
+                mine = False
+        if not mine:                                                  # someone else is fetching it: wait for theirs
+            busy.wait(15)
+            hit = self.cache.get(key)
+            return hit[1] if hit else {"ok": False, "aircraft": [], "t": time.time(), "src": None}
+        try:
+            time.sleep(max(0.0, wait))
             src, acs, now = self.fetch(*key)
             if acs is None:
                 st = {**(hit[1] if hit else {"aircraft": [], "t": time.time(), "src": None}), "ok": False}
             else:
-                self.keep_raw(src, acs, now)
                 seen = {}
                 for o in (convert(a, now, key[0], key[1]) for a in acs):
                     if o and (o["id"] not in seen or o["ts"] > seen[o["id"]]["ts"]):
                         seen[o["id"]] = o
                 st = {"ok": True, "t": now, "src": src, "center": [key[0], key[1]], "nm": key[2], "aircraft": list(seen.values())}
-            self.cache[key] = (time.monotonic(), st)
-            if len(self.cache) > 64:
-                for k in sorted(self.cache, key=lambda k: self.cache[k][0])[:16]:
-                    del self.cache[k]
+            with self.lock:
+                if acs is not None:
+                    self.keep_raw(src, acs, now)
+                self.cache[key] = (time.monotonic(), st)
+                if len(self.cache) > 64:
+                    for k in sorted(self.cache, key=lambda k: self.cache[k][0])[:16]:
+                        del self.cache[k]
             return st
+        finally:
+            with self.lock:
+                self.inflight.pop(key, None)
+            busy.set()
 
     def keep_raw(self, src, acs, now):
         for a in acs:
