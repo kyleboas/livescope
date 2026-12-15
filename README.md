@@ -55,10 +55,10 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   server asks airframes.io at most once a minute per aircraft (their anonymous API allows 60 requests a minute).
 - **Flight history and replay:** the aircraft card lists the aircraft's flights over the last 48 h (callsign,
   from → to, times, duration, top altitude), and ▶ replays one on the scope: the whole track drawn, the aircraft
-  flown along it at 1× to 300× with the timelapse bar (scrub, pause, FOLLOW keeps it centred). TRAFFIC shows the
+  flown along it at 1× to 300× with the playback bar (scrub, pause, FOLLOW keeps it centred). TRAFFIC shows the
   other aircraft that were within 60 nm of it along the way (`?a=around&hex=&t0=&t1=&nm=` on the same endpoint), and
   PROFILE charts its altitude and ground speed over the flight in the info panel (hover to read, press or drag to
-  jump the replay there). `?fh=<hex>&t=<start>` links to a replay. It comes from the world recording below ("The past"), so it's at OpenSky's detail (a position
+  jump the replay there). `?fh=<hex>&t=<start>` links to a replay. It comes from the world recording below (*The past*), so it's at OpenSky's detail (a position
   every 90 s with an API client, eased between them) and only covers what OpenSky sees; over the oceans it uses
   the estimates. Each finished hour of that recording is indexed by aircraft once (`recent-index/`, about the same
   size again) so a lookup takes a few tens of ms; after a restart the hours are caught up in the background.
@@ -68,7 +68,7 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   and the busiest hour coming up (e.g. `Busiest: 00–01Z · ~68 flights`).
   - US airports: the flights filed with the FAA (SWIM TFMS) to take off or land there, with their times and status.
     (Elsewhere TFMS only has the flights to and from the US: they're listed, but the chart uses the usual.)
-  - Everywhere: takeoffs and landings seen in the world recording below ("The past"): on the ground then airborne,
+  - Everywhere: takeoffs and landings seen in the world recording below (*The past*): on the ground then airborne,
     or first or last seen low over an airport. Each hour is counted about 20 min after it ends (`recent-moves/`), and the
     last two days give each hour's usual, which the chart shows outside the US (the dashed line).
     Only what OpenSky sees, so airports without low-level coverage come out low.
@@ -101,7 +101,7 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   - Worldwide (wherever volunteers' coastal receivers reach) from aisstream.io, once the server has a free API key
     (sign in at <https://aisstream.io>, then API Keys; `sudo secret livescope aisstream-key`, then rerun
     `sudo bash deploy/install-service.sh`, or `AISSTREAM_KEY` locally). Without one, only the Baltic around Finland
-    (Fintraffic's Digitraffic, no key needed). Boats aren't in timelapses.
+    (Fintraffic's Digitraffic, no key needed).
 - **Weather:** the Layers menu's *Weather* group (all off by default) draws SIGMETs (US, convective ones in magenta, and
   international), G-AIRMETs (US: IFR, mountain obscuration, turbulence, icing, surface wind, low-level wind shear), Center
   Weather Advisories (US) and PIREPs from the last 2 h (triangles, filled when they report turbulence or icing, red when
@@ -109,21 +109,10 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   altitudes. The server fetches it all, worldwide and keyless, every 5 min while someone has a layer on. No TFRs or other
   NOTAMs: tfr.faa.gov refuses the server's hosting network, and the FAA's only NOTAM feed now is its NMS API, which needs
   credentials the FAA hands out on request.
-- **Timelapses:** the clock button (top right) records the area in view on the server: one snapshot
-  every 5 s, for 15 min to 24 h, carrying on with nobody watching. Any recording plays back in the scope at
-  10× to 600×, eased between snapshots, with a scrubber; you can still pan, zoom, filter and click aircraft.
-  - Zoomed out to the globe, it records the whole world instead: OpenSky's worldwide snapshot, one every
-    90 s with an OpenSky API client (else every 15 min), played back at 60× to 3600×. About 100–400 KB
-    a snapshot, so ~4–16 MB an hour with a client. One world recording at a time.
-  - **The past:** the server also records the whole world all the time and keeps the last 48 h (about
-    200–400 MB on disk with a client), so the top of the panel plays the last 1–48 h at any moment, of the
-    globe or of the area in view (at OpenSky's detail, not the live feed's). `?tl=recent&h=6` links to it.
-    This keeps OpenSky polled around the clock, which uses most of the daily allowance either way.
-  - At most 4 record at once. Recordings are deleted 48 h after they finish (sooner if they pass 4 GB in total) in
-    `livedata/timelapse/`, or `$LIVESCOPE_TIMELAPSE_DIR`. A busy airport at 60 nm takes about 2 MB an hour.
-  - `?tl=<id>` in the URL opens a recording, so it can be shared.
-  - Set `LIVESCOPE_TIMELAPSE_KEY` to make starting and stopping recordings need that key (typed once in the
-    panel, then remembered by the browser). Without it, anyone can record. Watching is always open.
+- **The past:** the server records the whole world all the time (OpenSky's worldwide snapshot, every 90 s with an
+  OpenSky API client, else every 15 min) and keeps the last 48 h (about 200–400 MB on disk with a client) in
+  `livedata/timelapse/`, or `$LIVESCOPE_TIMELAPSE_DIR`, for the flight history and the boards above. This keeps
+  OpenSky polled around the clock, which uses most of the daily allowance either way.
 - **Split view:** the layout button (bottom left) cycles between one scope, big + small, and an even
   split. Each scope has its own view and layers; the second opens on the airport's field.
 - **Measure:** right-drag or shift-drag (long-press then drag on touch) shows distance and bearing. If
@@ -142,8 +131,7 @@ git clone https://github.com/kyleboas/livescope
 python3 scope/server.py livescope --port 8799     # Python 3.10+, standard library only
 ```
 
-Then open http://localhost:8799. Optional: `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` for the faster worldwide picture, and
-`LIVESCOPE_TIMELAPSE_KEY` so only you can record timelapses.
+Then open http://localhost:8799. Optional: `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` for the faster worldwide picture.
 
 On a server, `deploy/install-service.sh` installs it as a locked-down system service that takes the OpenSky
 client from agent-secrets (`sudo secret livescope opensky-client-id`, `sudo secret livescope
@@ -165,7 +153,7 @@ site.py        the site's settings and which providers it uses
 adsb.py        ADS-B traffic (adsb.lol, adsb.fi), OpenSky world + ocean estimates (filed routes, North Atlantic Tracks), routes
 hazards.py     SIGMETs, G-AIRMETs, CWAs and PIREPs (aviationweather.gov) for the weather layers
 boats.py       ships from AIS (aisstream.io with a key, Fintraffic's Digitraffic without) for the Boats layer
-timelapse.py   records areas' traffic on the server and serves it back for playback
+recent.py      records the whole world all the time, keeping the last 48 h, for history.py and board.py
 acars.py       ACARS messages for the aircraft card, from airframes.io
 history.py     each aircraft's flights over the last 48 h, from the world recording, for the card and replays
 board.py       an airport's departures and arrivals board and its movements by the hour (TFMS, and the world recording)

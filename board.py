@@ -16,7 +16,7 @@ the last 15 min of the hour before and the first 15 of the one after (from the r
 - a takeoff: on the ground, then airborne; or first seen low (under 3,000 ft above an airport) and climbing.
 - a landing: airborne, then on the ground; or last seen low and descending.
 OpenSky reports every 90 s (15 min anonymously) and sees most big airports but not all, so the counts are what it saw.
-Each hour's movements are saved in <timelapse dir>/recent-moves/<hour>.json ([[t, airport, 0 takeoff / 1 landing,
+Each hour's movements are saved in <recording dir>/recent-moves/<hour>.json ([[t, airport, 0 takeoff / 1 landing,
 hex, callsign], ...]) once, about 20 min after the hour, and kept as long as the recording (48 h).
 """
 import json
@@ -28,7 +28,7 @@ from collections import defaultdict
 
 from history import members, row, thin
 from scope.core import gc_nm
-from timelapse import ROLL_H
+from recent import ROLL_H
 
 EDGE_S = 900            # the neighbouring hours' reports looked at, and the longest gap between two reports of one move
 LOW_FT = 3000           # first or last seen this low above an airport (and climbing / descending): took off or landed there

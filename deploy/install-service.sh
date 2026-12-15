@@ -13,7 +13,7 @@
 # The secrets stay root-only in /etc/agent-secrets/projects/livescope/. systemd hands them to the service
 # (LoadCredential) at start. The service runs as its own throwaway user (DynamicUser), not as the agent
 # user, sees only the scope and livescope checkouts read-only, and writes only /var/lib/livescope
-# (ground maps and timelapses). Optional settings (LIVESCOPE_TIMELAPSE_KEY) go in /etc/livescope.env.
+# (ground maps and the world recording). Optional settings go in /etc/livescope.env.
 # It also installs livescope-update.timer, which pulls both checkouts every minute and restarts the site
 # when either changed, so pushing to GitHub deploys.
 set -euo pipefail
@@ -183,9 +183,9 @@ systemctl restart livescope.service
 mkdir -p /var/lib/livescope-update
 echo "$(git -c safe.directory='*' -C "$SCOPE" rev-parse HEAD) $(git -c safe.directory='*' -C "$SITE" rev-parse HEAD)" > /var/lib/livescope-update/revs
 for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:$PORT/api/live/timelapse?a=list" >/dev/null 2>&1; then
+  if curl -fsS "http://127.0.0.1:$PORT/" >/dev/null 2>&1; then
     echo "livescope is up on $PORT"
-    curl -fsS "http://127.0.0.1:$PORT/api/live/timelapse?a=list" | grep -o '"world_every":[0-9]*' | sed 's/"world_every":90$/OpenSky client in use: a world picture every 90 s/; s/"world_every":900$/no OpenSky client: a world picture every 15 min/' || true
+    curl -fsS "http://127.0.0.1:$PORT/api/live/world" | grep -o '"every":[0-9]*' | head -1 | sed 's/"every":90$/OpenSky client in use: a world picture every 90 s/; s/"every":900$/no OpenSky client: a world picture every 15 min/' || true
     exit 0
   fi
   sleep 1
