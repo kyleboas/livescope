@@ -231,6 +231,21 @@ def parse(payload):
     return out
 
 
+def pack_fixes(fixes):
+    """a route's fixes [(name, seconds after departure)] kept small: (names joined by spaces, array of the seconds).
+    As tuples they were most of a flight's memory (~140 bytes a fix, 60,000 flights); packed, about 10"""
+    fixes = [(n, el) for n, el in fixes if n and " " not in n]
+    return (" ".join(n for n, _ in fixes), array("i", [el for _, el in fixes])) if fixes else None
+
+
+def unpack_fixes(packed):
+    """[(name, seconds after departure)] from pack_fixes()"""
+    if not packed:
+        return []
+    names, els = packed
+    return list(zip(names.split(" "), els))
+
+
 class Flights:
     """What TFMS says about every flight to, from or over the US, by callsign: its airports, times, filed
     trajectory and latest oceanic position report. Fed by Feed("tfms", ...)'s messages; flights are dropped
@@ -257,6 +272,9 @@ class Flights:
         except (OSError, EOFError, pickle.UnpicklingError, ValueError, AttributeError) as e:
             print(f"livescope: SWIM: couldn't read {self.path}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             return
+        for f in refs.values():                          # saved before fixes were packed
+            if isinstance(f.get("fixes"), tuple) and (not f["fixes"] or isinstance(f["fixes"][0], tuple)):
+                f["fixes"] = pack_fixes(f["fixes"])
         with self.lock:
             self.refs = refs
             for ref, f in refs.items():
@@ -303,10 +321,10 @@ class Flights:
             self.by_cs.setdefault(cs, set()).add(ref)
             for k in ("dep", "arr", "status", "off", "etd", "on", "eta", "ocean", "seen", "route"):
                 if r.get(k) is not None:
-                    f[k] = r[k]
+                    f[k] = sys.intern(r[k]) if k in ("dep", "arr", "status") else r[k]     # the same few hundred, 60,000 times
             if r.get("path"):                            # flat float32s: lat, lon, s, ... (a day's worth is ~25 MB)
                 f["path"] = array("f", [x for p in r["path"] for x in p])
-                f["fixes"] = r.get("fixes", ())
+                f["fixes"] = pack_fixes(r.get("fixes", ()))
             f["t"] = time.time()
 
     def prune(self):
@@ -362,7 +380,7 @@ class Flights:
         at = {round(p[2]): (round(p[0], 4), round(p[1], 4)) for p in f.get("path") or ()}
         first = f["path"][0] if f.get("path") else None
         pts = []
-        for name, el in f.get("fixes") or ():
+        for name, el in unpack_fixes(f.get("fixes")):
             p = at.get(el) or (first and el == 0 and (round(first[0], 4), round(first[1], 4)))
             if p:
                 pts.append([name, *p])
