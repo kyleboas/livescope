@@ -22,6 +22,7 @@ hex, callsign], ...]) once, about 20 min after the hour, and kept as long as the
 import json
 import math
 import os
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -141,8 +142,8 @@ class Moves:
         except (OSError, ValueError):
             return
         with self.lock:
-            for t, apt, k, hx, cs in evs:
-                self.by_apt[apt].append((t, k, cs, hx))
+            for t, apt, k, hx, cs in evs:                  # one copy of each address and callsign, not one per move
+                self.by_apt[sys.intern(apt)].append((t, k, sys.intern(cs) if cs else cs, sys.intern(hx)))
             self.done.add(hr)
 
     def worker(self):
