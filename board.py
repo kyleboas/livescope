@@ -236,7 +236,10 @@ class Board:
         self.moves = Moves(hist, airports)
         self.cache = {}
         self.tfms, self.tfms_t, self.tfms_lock = {}, 0, threading.Lock()
-        self.top_c = None
+        self.top_c, self.top_lock, self.top_busy = None, threading.Lock(), False
+        warm = threading.Timer(90, self.rank_top)       # ready before anyone asks (the flights filed are in by then)
+        warm.daemon = True
+        warm.start()
 
     def filed(self, ids, now):
         """TFMS's flights from and to the airport (any of its codes): [(kind 0 dep / 1 arr, flight)], from an index of
@@ -285,14 +288,30 @@ class Board:
         return {"ok": True, "t": round(now), "now_h": int(now // 3600) * 3600, "apts": out}
 
     def top(self, n=50):
-        """?a=top: the n busiest big airports over the next 12 h (filed in the US, else the usual), busiest first, in short"""
+        """?a=top: the n busiest big airports over the next 12 h (filed in the US, else the usual), busiest first, in short.
+        Ranking every large airport takes seconds, so it's done behind: a ranking older than TOP_S is still given at once
+        while a new one is made, and only the first ask after a start waits for one."""
         now = time.time()
-        hit = self.top_c
-        if not (hit and now - hit[0] < TOP_S):
-            big = [a for a in (self.airports.all if self.airports else []) if a[8] == "L"]
-            ranked = sorted((self.brief(a, now) for a in big), key=lambda r: -sum(v or 0 for v in r["up"]))
-            hit = self.top_c = (now, [r for r in ranked if any(r["up"])][:n])
-        return {"ok": True, "t": round(now), "now_h": int(now // 3600) * 3600, "apts": hit[1]}
+        if self.top_c is None:
+            self.rank_top(n)
+        elif now - self.top_c[0] >= TOP_S and not self.top_busy:
+            self.top_busy = True
+            threading.Thread(target=self.rank_top, args=(n,), daemon=True).start()
+        return {"ok": True, "t": round(now), "now_h": int(now // 3600) * 3600, "apts": self.top_c[1] if self.top_c else []}
+
+    def rank_top(self, n=50):
+        try:
+            with self.top_lock:
+                now = time.time()
+                if self.top_c and now - self.top_c[0] < TOP_S:
+                    return
+                big = [a for a in (self.airports.all if self.airports else []) if a[8] == "L"]
+                ranked = sorted((self.brief(a, now) for a in big), key=lambda r: -sum(v or 0 for v in r["up"]))
+                self.top_c = (now, [r for r in ranked if any(r["up"])][:n])
+        except Exception as e:  # noqa: BLE001 - the last ranking stays; the next ask tries again
+            print("livescope: busiest airports:", type(e).__name__, e, flush=True)
+        finally:
+            self.top_busy = False
 
     def brief(self, a, now):
         hit = self.cache.get(("s", a[0]))
