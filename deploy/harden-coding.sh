@@ -13,6 +13,8 @@
 #    If Tailscale is ever down, log in through DigitalOcean's Recovery Console (Droplet > Access), which doesn't
 #    use SSH, and run: sudo ufw allow 22/tcp
 #    Skipped unless Tailscale is up and this session itself came over Tailscale (or SSH_ANYWAY=1).
+#    And sshd itself: no root login at all (it was allowed with a key), keys only. DigitalOcean's Droplet Console
+#    then has to log in as kyle, not root; the Recovery Console isn't affected.
 # 4. A reboot, if a kernel update is waiting (NO_REBOOT=1 skips it).
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run it with sudo" >&2; exit 1; }
@@ -122,6 +124,22 @@ else
   else
     echo "SSH: Tailscale only"
   fi
+fi
+# sshd: a drop-in named to be read before cloud-init's 50-cloud-init.conf (sshd keeps the first value it reads)
+SSHD_DROPIN=/etc/ssh/sshd_config.d/00-harden.conf
+cat > "$SSHD_DROPIN" <<CONF
+# from livescope's deploy/harden-coding.sh
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+CONF
+chmod 0644 "$SSHD_DROPIN"
+if sshd -t && [[ "$(sshd -T | awk '$1 == "permitrootlogin" {print $2}')" == no ]]; then
+  systemctl try-reload-or-restart ssh.service
+  echo "sshd: no root login, keys only"
+else
+  rm -f "$SSHD_DROPIN"
+  echo "sshd didn't accept the hardening drop-in; removed it, sshd unchanged" >&2
 fi
 ufw status verbose
 
