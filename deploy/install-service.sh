@@ -82,7 +82,6 @@ BindReadOnlyPaths=$SCOPE $SITE
 ExecStart=/usr/bin/python3 $SCOPE/server.py $SITE --port $PORT --host 127.0.0.1
 Restart=on-failure
 RestartSec=5
-Nice=5
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true

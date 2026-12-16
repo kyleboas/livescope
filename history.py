@@ -69,6 +69,7 @@ class History:
         self.dir = os.path.join(tl.dir, ROLL_ID + "-index")
         os.makedirs(self.dir, exist_ok=True)
         self.cache, self.lock = {}, threading.Lock()
+        self.asking, self.ask_lock = {}, threading.Lock()     # hex -> [its lock, how many are asking]
         self.cur = (None, 0, [])            # the hour being recorded: (hour, bytes read, its snapshot lines)
         self.around = Around(self)
         threading.Thread(target=self.worker, daemon=True).start()
@@ -252,10 +253,26 @@ class History:
         hx = s("hex", 7).lower()
         if not HEX_RE.fullmatch(hx) or hx.startswith("~"):
             return {"ok": False, "error": "bad hex"}
-        now = time.time()
         hit = self.cache.get(hx)
-        if hit and now - hit[0] < FRESH_S:
+        if hit and time.time() - hit[0] < FRESH_S:
             return hit[1]
+        with self.ask_lock:                # one look per aircraft at a time: whoever asks meanwhile waits for it
+            lk = self.asking.setdefault(hx, [threading.Lock(), 0])
+            lk[1] += 1
+        try:
+            with lk[0]:
+                hit = self.cache.get(hx)
+                if hit and time.time() - hit[0] < FRESH_S:
+                    return hit[1]
+                return self.look(hx)
+        finally:
+            with self.ask_lock:
+                lk[1] -= 1
+                if not lk[1]:
+                    del self.asking[hx]
+
+    def look(self, hx):
+        now = time.time()
         got, waiting = [], 0
         for hr in self.hours():
             rows = self.indexed(hr, hx)
@@ -298,6 +315,9 @@ class Around:
         if hit and now - hit[0] < (self.KEEP_S if t1 < now - 300 else 60):
             return hit[1]
         with self.lock:                     # one at a time: a long flight is a few seconds' work
+            hit = self.cache.get(key)       # and the same replay asked meanwhile (the page, twice) is built once
+            if hit and time.time() - hit[0] < (self.KEEP_S if t1 < now - 300 else 60):
+                return hit[1]
             out = self.build(hx, t0, t1, nm)
         if len(self.cache) > 50:
             self.cache = {k: v for k, v in self.cache.items() if now - v[0] < self.KEEP_S}
@@ -353,30 +373,31 @@ def members(path):
         raw = open(path, "rb").read()
     except OSError:
         return
-    while raw:
-        z = zlib.decompressobj(31)
-        try:
-            data = z.decompress(raw)
-        except zlib.error:
-            return
-        if not z.eof:
-            return
+    for data, _ in unpack(raw):
         yield data
-        raw = z.unused_data
 
 
 def read_members_bytes(raw):
     """(the data of the complete gzip members at the start of raw, how many bytes they took)"""
     out, used = [], 0
-    while raw:
-        z = zlib.decompressobj(31)
-        try:
-            data = z.decompress(raw)
-        except zlib.error:
-            break
-        if not z.eof:
-            break
+    for data, used in unpack(raw):
         out.append(data)
-        used += len(raw) - len(z.unused_data)
-        raw = z.unused_data
     return b"".join(out), used
+
+
+def unpack(raw, chunk=1 << 16):
+    """(data, where it ended) for each complete gzip member at the start of raw. Fed to zlib a chunk at a time, so
+    what's left over past a member's end (unused_data, a copy) is at most a chunk, not the rest of the file each time"""
+    mv, pos = memoryview(raw), 0
+    while pos < len(mv):
+        z, out = zlib.decompressobj(31), []
+        try:
+            while not z.eof and pos < len(mv):
+                out.append(z.decompress(mv[pos:pos + chunk]))
+                pos += chunk
+        except zlib.error:
+            return
+        if not z.eof:
+            return
+        pos = min(pos, len(mv)) - len(z.unused_data)
+        yield b"".join(out), pos

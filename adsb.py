@@ -25,6 +25,8 @@ SOURCES = (("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"),
 MAX_NM = 250
 FRESH_S = 2.0          # an area's traffic is refetched at most this often
 GAP_S = 0.4            # and upstream requests are spaced at least this far apart overall
+STALE_S = 30.0         # an area asked within this long is answered at once from its last answer while it's refetched
+WAIT_S = 6.0           # the longest an ask waits for a fetch (about one feed's timeout): then it gets what there is
 EMERG = ("7500", "7600", "7700")
 HEX_URLS = (("adsb.lol", "https://api.adsb.lol/v2/hex/{}"), ("adsb.fi", "https://opendata.adsb.fi/api/v2/hex/{}"))
 HEX_RE = re.compile(r"~?[0-9a-f]{6}")
@@ -101,34 +103,37 @@ class Traffic:
         return None, None, None
 
     def get(self, lat, lon, nm):
-        """an area's traffic. The lock is held only to look at the cache and book an upstream slot, never while
-        a feed is asked, so an area that is still fresh (or being fetched, with an older answer to give) is
-        answered at once whatever the feeds are doing"""
+        """an area's traffic. The lock is held only to look at the cache and book an upstream slot, and the feeds
+        are asked in the background, so an area asked lately (within STALE_S) is answered at once from its last
+        answer whatever the feeds are doing, and a new one (or one gone stale) waits WAIT_S at most for its fetch"""
         key = area_key(lat, lon, nm)
         with self.lock:
             hit = self.cache.get(key)
-            if hit and time.monotonic() - hit[0] < FRESH_S:
+            age = time.monotonic() - hit[0] if hit else 1e9
+            if age < FRESH_S:
                 return hit[1]
             busy = self.inflight.get(key)
             if busy is None:
                 wait = self.last + GAP_S - time.monotonic()
-                if wait > 0 and hit:
+                if wait > 0 and age < STALE_S:                   # no upstream slot free: a later ask refetches it
                     return hit[1]
-                self.last = time.monotonic() + max(0.0, wait)        # this area's upstream slot
+                self.last = time.monotonic() + max(0.0, wait)    # this area's upstream slot
                 busy = self.inflight[key] = threading.Event()
-                mine = True
-            elif hit:
+                threading.Thread(target=self.refresh, args=(key, max(0.0, wait), busy), daemon=True).start()
+            if age < STALE_S:
                 return hit[1]
-            else:
-                mine = False
-        if not mine:                                                  # someone else is fetching it: wait for theirs
-            busy.wait(15)
-            hit = self.cache.get(key)
-            return hit[1] if hit else {"ok": False, "aircraft": [], "t": time.time(), "src": None}
+        busy.wait(WAIT_S)                                        # new (or stale): wait for the fetch, a while
+        hit = self.cache.get(key)
+        return hit[1] if hit else {"ok": False, "aircraft": [], "t": time.time(), "src": None}
+
+    def refresh(self, key, wait, busy):
+        """fetch an area into the cache (its booked slot first), in the background: whoever asked doesn't wait on it"""
         try:
-            time.sleep(max(0.0, wait))
+            time.sleep(wait)
             src, acs, now = self.fetch(*key)
             if acs is None:
+                with self.lock:
+                    hit = self.cache.get(key)
                 st = {**(hit[1] if hit else {"aircraft": [], "t": time.time(), "src": None}), "ok": False}
             else:
                 seen = {}
@@ -143,7 +148,8 @@ class Traffic:
                 if len(self.cache) > 64:
                     for k in sorted(self.cache, key=lambda k: self.cache[k][0])[:16]:
                         del self.cache[k]
-            return st
+        except Exception as e:  # noqa: BLE001 - the next ask tries again
+            print("livescope: traffic:", type(e).__name__, e, file=sys.stderr, flush=True)
         finally:
             with self.lock:
                 self.inflight.pop(key, None)
@@ -345,10 +351,13 @@ class World:
             self.busy = False
 
     def fail(self, msg):
-        """Keep the last good snapshot, but tag the body with why the latest fetch failed (and log it)."""
+        """Keep the last good snapshot, but tag the body with why the latest fetch failed (and log it). The same
+        failure again keeps the very same body and gzip objects, so their ETag (and everyone's copy) holds."""
         print("livescope:", msg, file=sys.stderr, flush=True)
         with self.lock:
             d = json.loads(self.body)
+            if d.get("err") == msg:
+                return
             d["err"] = msg
             self.body = json.dumps(d, separators=(",", ":")).encode()
             self.gz = gzip.compress(self.body, 6)
