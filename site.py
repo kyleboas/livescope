@@ -6,6 +6,7 @@ import boats
 import hazards
 import history
 import liveatc
+import memreport
 import swim
 import recent
 from scope.weather import Atis
@@ -48,14 +49,28 @@ def flights():
 
 def providers(airports=None):
     """The site's data: traffic is required; world, routes and atis are optional (left out = feature off)."""
+    m = memreport.mark                        # where the memory goes: memreport.py, in the journal
+    m("airports", airports)                    # scope's airports and runways (the page was loaded before this)
     fl = flights()
+    m("swim", fl)
     routes, traffic = adsb.Routes(fl, airports), adsb.Traffic()
+    m("routes", routes)
+    m("traffic", traffic)
     world = adsb.World(routes, fl)
+    m("world", world)
     tl = recent.Recent(world)
+    m("recent", tl)
     ships = boats.Boats()
+    m("boats", ships)
     hist = history.History(tl, airports)
-    return {"traffic": traffic, "world": world, "routes": routes, "atis": Atis(),
+    m("history", hist)
+    wx, ac, la, atis = hazards.Hazards(), acars.Acars(), liveatc.LiveAtc(), Atis()
+    brd = board.Board(hist, airports, fl, routes)
+    for name, obj in (("wx", wx), ("acars", ac), ("liveatc", la), ("atis", atis), ("board", brd)):
+        m(name, obj)
+    memreport.start()
+    return {"traffic": traffic, "world": world, "routes": routes, "atis": atis,
             "max_nm": adsb.MAX_NM, "features": ["aircraft", "acars", "boats", "wx", "history", "listen", "board", "liveatc"] + (["fplan"] if fl else []),
-            "endpoints": {"aircraft": traffic.detail, "boats": ships.get, "wx": hazards.Hazards().get, "acars": acars.Acars().endpoint, "liveatc": liveatc.LiveAtc().endpoint,
-                          "history": hist.endpoint, "board": board.Board(hist, airports, fl, routes).endpoint,
+            "endpoints": {"aircraft": traffic.detail, "boats": ships.get, "wx": wx.get, "acars": ac.endpoint, "liveatc": la.endpoint,
+                          "history": hist.endpoint, "board": brd.endpoint,
                           **({"fplan": lambda s: fl.plan(s("cs", 8))} if fl else {})}}
