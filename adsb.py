@@ -639,6 +639,9 @@ class Routes:
                         self.queue.append(cs)
                     else:
                         self.queue.insert(0, cs)
+                elif not background and cs in self.queue:  # queued behind the world's background asks: a page's goes first
+                    self.queue.remove(cs)
+                    self.queue.insert(0, cs)
             if len(self.queue) > 3000:                    # too far behind: drop the background tail
                 for cs in self.queue[3000:]:
                     self.cache.pop(cs, None)
