@@ -44,42 +44,16 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   settings (selected altitude and heading, modes, QNH), signal (source, last seen, messages, RSSI) and
   accuracy (NACp, NIC, SIL ...). IAS, Mach, wind and the like only come
   from aircraft that send them (mostly over Europe).
-  - For flights to, from or over the US (with FAA SWIM set up), the card also shows the filed flight plan:
-    airports and route text, e.g. `KORD..NOONY..OBH..CHESZ.Q88.HAKMN.ANJLL4.KLAX`. The map draws it as a
-    dashed line with the fixes labelled (the "Selected flight's route" layer). A flight's route comes with
-    its next route update from TFMS, so a flight first seen moments ago may show only its airports for a bit.
 - **ACARS:** the aircraft card also lists the datalink messages the aircraft sent and received over the last
   12 h (VHF ACARS, VDL2, HFDL and SATCOM), as heard by [airframes.io](https://app.airframes.io)'s volunteer
   feeders, newest first. Most are airline and FMS reports, but some are ATC: CPDLC (shown encoded, as sent),
   ATIS requests and oceanic or departure clearances. It only covers aircraft near a feeder or on SATCOM. The
   server asks airframes.io at most once a minute per aircraft (their anonymous API allows 60 requests a minute).
-- **Flight history and replay:** the aircraft card lists the aircraft's flights over the last 48 h (callsign,
-  from → to, times, duration, top altitude), and ▶ replays one on the scope: the whole track drawn, the aircraft
-  flown along it at 1× to 300× with the playback bar (scrub, pause, FOLLOW keeps it centred). TRAFFIC shows the
-  other aircraft that were within 60 nm of it along the way (`?a=around&hex=&t0=&t1=&nm=` on the same endpoint), and
-  PROFILE charts its altitude and ground speed over the flight in the info panel (hover to read, press or drag to
-  jump the replay there). `?fh=<hex>&t=<start>` links to a replay. It comes from the world recording below (*The past*), so it's at OpenSky's detail (a position
-  every 90 s with an API client, eased between them) and only covers what OpenSky sees; over the oceans it uses
-  the estimates. Each finished hour of that recording is indexed by aircraft once (`recent-index/`, about the same
-  size again) so a lookup takes a few tens of ms; after a restart the hours are caught up in the background.
-- **Departures and arrivals boards:** BOARD (header) opens, in the side panel, a leaderboard of the 50 busiest big airports (the picked one pinned first):
-  this hour's departures and arrivals, flights over the next 12 h, and its busiest hour ahead. Click a column head to sort by it (again for the other way). Click one (or the airport card's link) for the airport's board (‹ All airports goes back):
-  departures and arrivals, from an hour ago to 12 h ahead, with a chart of its flights hour by hour for the next 12 h
-  and the busiest hour coming up (e.g. `Busiest: 00–01Z · ~68 flights`).
-  - US airports: the flights filed with the FAA (SWIM TFMS) to take off or land there, with their times and status.
-    (Elsewhere TFMS only has the flights to and from the US: they're listed, but the chart uses the usual.)
-  - Everywhere: takeoffs and landings seen in the world recording below (*The past*): on the ground then airborne,
-    or first or last seen low over an airport. Each hour is counted about 20 min after it ends (`recent-moves/`), and the
-    last two days give each hour's usual, which the chart shows outside the US (the dashed line).
-    Only what OpenSky sees, so airports without low-level coverage come out low.
-  - The aircraft on the scope add what they're doing now: inbound with an ETA, on approach, taxiing. Click one to select it.
 - **ALL / ARR / DEP / ARR+DEP** (bottom right) greys out and untags everything except the picked
   airport's arrivals and/or departures.
   - ADS-B has no flight plan, so these are guessed from track, altitude and climb/descent. Traffic goes
     to a nearby airport when it fits that one better.
-  - Real routes take precedence when the aircraft's position fits them. For flights to, from or over the US
-    these are the flight's own airports from FAA SWIM (TFMS) when the server is subscribed, else scheduled
-    routes from adsbdb.com.
+  - Scheduled routes from adsbdb.com take precedence when the aircraft's position fits them.
 - **ALT min–max** (header) greys out and untags traffic outside the band. It takes hundreds of feet,
   feet or FL350.
 - **Worldwide traffic:** zoomed out past the 250 nm the live feeds cover, the globe shows every
@@ -87,21 +61,12 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   - Anonymously, that's one snapshot every 15 min. Set `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`
     (a free OpenSky API client) to get one every 90 s.
   - No free feed covers the oceans, so airliners that leave every receiver's range at cruise are
-    carried on as estimates (hollow rings). One with a flight plan in FAA SWIM (TFMS: flights to, from or over
-    the US) follows its filed route, picking up from its latest oceanic position report when there's a newer
-    one. Hovering it shows e.g. `→ KMIA, filed route`. Otherwise, over the North Atlantic, one lined up on one of the day's North
+    carried on as estimates (hollow rings). Over the North Atlantic, one lined up on one of the day's North
     Atlantic Tracks (from natTrak, refreshed every 30 min) follows that track's waypoints, then heads for its
     scheduled destination. Hovering it shows e.g. `→ KJFK via NAT C`. Anything else heads straight for its
     scheduled destination, or carries straight on.
   - The estimates are drawn zoomed in too (where the live feed doesn't have the aircraft), so the oceans aren't empty
     up close. The server saves them with the world snapshot, so a restart carries them on instead of starting over.
-- **Boats:** the Layers menu's *Boats (AIS)* (off by default) shows ships from AIS: small hulls pointing
-  along their heading, carried on at their speed, with names with the
-  data tags. Hover or click one for its name, type, speed and course, destination and MMSI.
-  - Worldwide (wherever volunteers' coastal receivers reach) from aisstream.io, once the server has a free API key
-    (sign in at <https://aisstream.io>, then API Keys; `sudo secret livescope aisstream-key`, then rerun
-    `sudo bash deploy/install-service.sh`, or `AISSTREAM_KEY` locally). Without one, only the Baltic around Finland
-    (Fintraffic's Digitraffic, no key needed).
 - **Weather:** the Layers menu's *Weather* group (all off by default) draws SIGMETs (US, convective ones in magenta, and
   international), G-AIRMETs (US: IFR, mountain obscuration, turbulence, icing, surface wind, low-level wind shear), Center
   Weather Advisories (US) and PIREPs from the last 2 h (triangles, filled when they report turbulence or icing, red when
@@ -109,10 +74,6 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   altitudes. The server fetches it all, worldwide and keyless, every 5 min while someone has a layer on. No TFRs or other
   NOTAMs: tfr.faa.gov refuses the server's hosting network, and the FAA's only NOTAM feed now is its NMS API, which needs
   credentials the FAA hands out on request.
-- **The past:** the server records the whole world all the time (OpenSky's worldwide snapshot, every 90 s with an
-  OpenSky API client, else every 15 min) and keeps the last 48 h (about 200–400 MB on disk with a client) in
-  `livedata/timelapse/`, or `$LIVESCOPE_TIMELAPSE_DIR`, for the flight history and the boards above. This keeps
-  OpenSky polled around the clock, which uses most of the daily allowance either way.
 - **Split view:** the layout button (bottom left) cycles between one scope, big + small, and an even
   split. Each scope has its own view and layers; the second opens on the airport's field.
 - **Measure:** right-drag or shift-drag (long-press then drag on touch) shows distance and bearing. If
@@ -138,27 +99,14 @@ client from agent-secrets (`sudo secret livescope opensky-client-id`, `sudo secr
 opensky-client-secret`, then `sudo bash deploy/install-service.sh`) and pulls both repos every minute, so a
 push to GitHub deploys.
 
-FAA SWIM flight data needs a free SWIFT Portal account (<https://portal.swim.faa.gov>) and a TFMS
-subscription to R14 Flight Data. Save its connection details on the server with `sudo secret livescope
-swim-tfms-username`, `swim-tfms-password` and `swim-tfms-queue`, then rerun `sudo bash
-deploy/install-service.sh`. That also installs Solace's Python library, which SCDS queues need.
-Without the subscription, everything works as before. SWIM data is for non-operational use and may
-lag or have gaps; SCDS disables a subscription after 60 days without a connection.
-
 ## Files
 
 ```
 deploy/        install-service.sh: the system service, its secrets and auto-deploy
 site.py        the site's settings and which providers it uses
-adsb.py        ADS-B traffic (adsb.lol, adsb.fi), OpenSky world + ocean estimates (filed routes, North Atlantic Tracks), routes
+adsb.py        ADS-B traffic (adsb.lol, adsb.fi), OpenSky world + ocean estimates (North Atlantic Tracks), routes
 hazards.py     SIGMETs, G-AIRMETs, CWAs and PIREPs (aviationweather.gov) for the weather layers
-boats.py       ships from AIS (aisstream.io with a key, Fintraffic's Digitraffic without) for the Boats layer
-recent.py      records the whole world all the time, keeping the last 48 h, for history.py and board.py
 acars.py       ACARS messages for the aircraft card, from airframes.io
-history.py     each aircraft's flights over the last 48 h, from the world recording, for the card and replays
-board.py       an airport's departures and arrivals board and its movements by the hour (TFMS, and the world recording)
-swim.py        FAA SWIM flight data: the SCDS queue (Solace's Python API) and TFMS flight plans by callsign
-tools/         swim_capture.py: saves a few minutes of a SWIM feed to look at
 ios/           the scope as a native iPhone and iPad app (see its README)
 ```
 
