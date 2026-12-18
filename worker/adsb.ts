@@ -3,6 +3,7 @@
 // shared from each Cloudflare location's cache for 2 s (scope's `edge`), so everyone looking at the same place there
 // shares one upstream request; each isolate keeps the feeds' records it has seen, for the aircraft card.
 import { type Ctx, gcNm, Lookup, pyRound } from "../../scope/worker/src";
+import { type RelayEnv, upstream } from "./relay";
 
 export const MAX_NM = 250;
 const SOURCES: [string, string][] = [
@@ -51,8 +52,8 @@ export function convert(a: Raw, t: number, lat0: number, lon0: number): Raw | nu
   };
 }
 
-async function getJson(url: string, ms = 5000): Promise<any> {
-  const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(ms) });
+async function getJson(env: RelayEnv | undefined, url: string, ms = 5000): Promise<any> {
+  const r = await upstream(env, url, { headers: UA, signal: AbortSignal.timeout(ms) });
   if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }
@@ -67,12 +68,14 @@ export class Traffic {
   private dbLast = 0;
   private lookup?: Lookup;
 
+  constructor(private env?: RelayEnv) {}
+
   async get(lat: number, lon: number, nm: number): Promise<Raw> {
     const key = areaKey(lat, lon, nm);
     const k = key.join(","), errs: string[] = [];
     for (const [name, url] of SOURCES) {
       try {
-        const d = await getJson(url.replace("{lat}", pyStr(key[0])).replace("{lon}", pyStr(key[1])).replace("{nm}", String(key[2])));
+        const d = await getJson(this.env, url.replace("{lat}", pyStr(key[0])).replace("{lon}", pyStr(key[1])).replace("{nm}", String(key[2])));
         const t = feedTime(d), acs: Raw[] = d.ac || d.aircraft || [];
         const seen = new Map<string, Raw>();
         for (const a of acs) {
@@ -108,7 +111,7 @@ export class Traffic {
   private async byHex(hx: string, sources = HEX_URLS): Promise<Hit | null> {
     for (const [name, url] of sources) {
       let d: any;
-      try { d = await getJson(url.replace("{}", encodeURIComponent(hx))); } catch { continue; }
+      try { d = await getJson(this.env, url.replace("{}", encodeURIComponent(hx))); } catch { continue; }
       const t = feedTime(d);
       for (const a of d.ac || d.aircraft || []) if (String(a.hex || "").toLowerCase() === hx) return [t - (a.seen || 0), name, a];
       return null;
