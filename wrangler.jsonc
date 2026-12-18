@@ -2,7 +2,8 @@
 // this repo, its tools/build_site.py writing dist/), then `npx wrangler deploy`.
 //
 // Secrets (set in the dashboard, Worker -> Settings -> Variables and Secrets, never in this file): OPENSKY_CLIENT_ID and
-// OPENSKY_CLIENT_SECRET (a free OpenSky API client: the world every 90 s instead of every 15 min).
+// OPENSKY_CLIENT_SECRET (a free OpenSky API client: the world every 90 s instead of every 15 min), and RELAY_KEY (the
+// relay's shared key, worker/relay.ts; its RELAY binding, a Workers VPC service, is added here once that service exists).
 {
   "name": "livescope",
   "main": "worker/index.ts",

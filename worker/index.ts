@@ -6,19 +6,20 @@
 // - ACARS (airframes.io), LiveATC feeds, weather layers, ATIS and METARs
 //
 // Secrets (dashboard, Worker -> Settings -> Variables and Secrets): OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET, for a
-// world snapshot every 90 s instead of 15 min.
+// world snapshot every 90 s instead of 15 min; RELAY_KEY, the relay's shared key (relay.ts).
 import { atis, hazards, scope, type Env } from "../../scope/worker/src";
 import { Acars } from "./acars";
 import { MAX_NM, Traffic } from "./adsb";
 import { LiveAtc } from "./liveatc";
+import type { RelayEnv } from "./relay";
 import type { LiveWorld } from "./world";
 
 export { LiveWorld } from "./world";
 
 const world = (env: Env) => (env.LIVE_WORLD as DurableObjectNamespace<LiveWorld>).getByName("world");
 
-export default scope(() => {
-  const traffic = new Traffic(), acars = new Acars(), liveatc = new LiveAtc();
+export default scope(env => {
+  const traffic = new Traffic(env as RelayEnv), acars = new Acars(), liveatc = new LiveAtc();
   return {
     maxNm: MAX_NM,
     features: ["aircraft", "acars", "wx", "listen", "liveatc"],

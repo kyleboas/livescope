@@ -7,8 +7,9 @@
 // has the world to show while OpenSky is rate-limiting, and carries the estimates on.
 import { DurableObject } from "cloudflare:workers";
 import { gcBrg, gcDest, gcNm, pyRound, R_NM } from "../../scope/worker/src";
+import { type RelayEnv, upstream } from "./relay";
 
-export interface LiveEnv {
+export interface LiveEnv extends RelayEnv {
   OPENSKY_CLIENT_ID?: string;
   OPENSKY_CLIENT_SECRET?: string;
 }
@@ -166,7 +167,7 @@ export class LiveWorld extends DurableObject<LiveEnv> {
     const cid = this.env.OPENSKY_CLIENT_ID;
     if (!cid || now() < this.authRetry) return {};
     if (now() > this.tokenExp - 60) {
-      const r = await fetch(TOKEN_URL, {
+      const r = await upstream(this.env, TOKEN_URL, {
         method: "POST", signal: AbortSignal.timeout(10000),
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ grant_type: "client_credentials", client_id: cid, client_secret: this.env.OPENSKY_CLIENT_SECRET || "" }),
@@ -190,7 +191,7 @@ export class LiveWorld extends DurableObject<LiveEnv> {
   private async fetchWorld() {
     let wait = this.every;
     try {
-      const r = await fetch(URL_STATES, { headers: { ...UA, ...(await this.auth()) }, signal: AbortSignal.timeout(30000) });
+      const r = await upstream(this.env, URL_STATES, { headers: { ...UA, ...(await this.auth()) }, signal: AbortSignal.timeout(30000) });
       if (!r.ok) throw new HttpError(r.status, r.headers);
       const d = await r.json<{ time?: number; states?: any[][] }>();
       const t = d.time || now();
