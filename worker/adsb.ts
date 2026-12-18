@@ -69,7 +69,7 @@ export class Traffic {
 
   async get(lat: number, lon: number, nm: number): Promise<Raw> {
     const key = areaKey(lat, lon, nm);
-    const k = key.join(",");
+    const k = key.join(","), errs: string[] = [];
     for (const [name, url] of SOURCES) {
       try {
         const d = await getJson(url.replace("{lat}", pyStr(key[0])).replace("{lon}", pyStr(key[1])).replace("{nm}", String(key[2])));
@@ -85,12 +85,13 @@ export class Traffic {
         this.last.set(k, st);
         if (this.last.size > 64) this.last.delete(this.last.keys().next().value!);
         return st;
-      } catch {
+      } catch (e) {
+        errs.push(`${name}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 120));
         continue;                                // the next feed
       }
     }
     const old = this.last.get(k);
-    return { ...(old || { aircraft: [], t: now(), src: null }), ok: false };
+    return { ...(old || { aircraft: [], t: now(), src: null }), ok: false, err: errs.join("; ") };
   }
 
   private keepRaw(src: string, acs: Raw[], t: number) {
