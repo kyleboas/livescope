@@ -122,7 +122,7 @@ cd livescope && npx wrangler dev
 ## Files
 
 ```
-deploy/        install-service.sh: the system service, its secrets and auto-deploy; install-relay.sh: the relay's
+deploy/        install-service.sh: the system service, its secrets and auto-deploy; install-relay.sh: the relay's service
 relay/         relay.py: fetches the feeds that refuse Cloudflare, for the Worker (Workers VPC only, keyed, allowlisted)
 site.py        the site's settings and which providers it uses
 adsb.py        ADS-B traffic (adsb.lol, adsb.fi), OpenSky world + ocean estimates (North Atlantic Tracks), routes
