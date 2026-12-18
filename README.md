@@ -99,6 +99,23 @@ client from agent-secrets (`sudo secret livescope opensky-client-id`, `sudo secr
 opensky-client-secret`, then `sudo bash deploy/install-service.sh`) and pulls both repos every minute, so a
 push to GitHub deploys.
 
+## Cloudflare Workers
+
+livescope also runs as a Cloudflare Worker (`worker/`, `wrangler.jsonc`): scope's Worker with livescope's providers in
+TypeScript, giving the same answers as the Python. ADS-B areas and aircraft cards (`worker/adsb.ts`) run in every Cloudflare location,
+each area's answer shared there for 2 s. The OpenSky world with its ocean estimates, and adsbdb routes, run in one
+Durable Object (`worker/world.ts`, `LiveWorld`), so there is one snapshot and one budget for everyone; it keeps the
+last snapshot and the estimated aircraft in its storage, so it starts with the world to show. ACARS and LiveATC are
+`worker/acars.ts` and `worker/liveatc.ts`. The OpenSky client is the Worker's secrets `OPENSKY_CLIENT_ID` and
+`OPENSKY_CLIENT_SECRET` (set in the dashboard, never in the repo). Cloudflare's Workers Builds deploys it on a push to
+`main` (`bash worker/build.sh`, then `npx wrangler deploy`). To try it (the OpenSky client, if any, in
+`livescope/.dev.vars`, which git ignores):
+
+```
+python3 scope/tools/build_site.py livescope livescope/dist --no-charts
+cd livescope && npx wrangler dev
+```
+
 ## Files
 
 ```
@@ -107,6 +124,9 @@ site.py        the site's settings and which providers it uses
 adsb.py        ADS-B traffic (adsb.lol, adsb.fi), OpenSky world + ocean estimates (North Atlantic Tracks), routes
 hazards.py     SIGMETs, G-AIRMETs, CWAs and PIREPs (aviationweather.gov) for the weather layers
 acars.py       ACARS messages for the aircraft card, from airframes.io
+liveatc.py     finds the LiveATC.net feed for a frequency in the airport card
+worker/        the Cloudflare Worker: adsb.ts, world.ts (a Durable Object), acars.ts, liveatc.ts, build.sh
+wrangler.jsonc its Cloudflare settings
 ios/           the scope as a native iPhone and iPad app (see its README)
 ```
 
