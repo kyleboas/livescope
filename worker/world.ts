@@ -347,6 +347,9 @@ export class LiveWorld extends DurableObject<LiveEnv> {
       else if (!(hit && hit[0] === 0)) {           // not already queued
         this.known.set(cs, [0, null]);
         if (background) this.queue.push(cs); else this.queue.unshift(cs);
+      } else if (!background) {                     // queued behind the world's background asks: a page's goes first
+        const i = this.queue.indexOf(cs);
+        if (i > 0) { this.queue.splice(i, 1); this.queue.unshift(cs); }
       }
     }
     if (this.queue.length > 3000) {                // too far behind: drop the background tail
