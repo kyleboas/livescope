@@ -170,7 +170,7 @@ export class LiveWorld extends DurableObject<LiveEnv> {
         method: "POST", signal: AbortSignal.timeout(10000),
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ grant_type: "client_credentials", client_id: cid, client_secret: this.env.OPENSKY_CLIENT_SECRET || "" }),
-      });
+      }).catch(e => { throw new Error("token: " + (e instanceof Error ? e.message : String(e))); });
       if ([400, 401, 403].includes(r.status)) {
         this.authRetry = now() + 3600;
         this.every = 900;
@@ -178,7 +178,7 @@ export class LiveWorld extends DurableObject<LiveEnv> {
         console.log("livescope:", this.err);
         return {};
       }
-      if (!r.ok) throw new HttpError(r.status, r.headers);
+      if (!r.ok) throw new Error("token: HTTP " + r.status);
       const j = await r.json<{ access_token: string; expires_in?: number }>();
       this.token = j.access_token;
       this.tokenExp = now() + (j.expires_in ?? 1800);
