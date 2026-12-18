@@ -111,7 +111,7 @@ Durable Object (`worker/world.ts`, `LiveWorld`), so there is one snapshot and on
 last snapshot and the estimated aircraft in its storage, so it starts with the world to show. ACARS and LiveATC are
 `worker/acars.ts` and `worker/liveatc.ts`. adsb.lol rate-limits Cloudflare's shared addresses, and adsb.fi and OpenSky's login refuse them, so
 those requests go through a small relay on coding (`relay/relay.py`, installed with `sudo bash deploy/install-relay.sh`):
-the Worker reaches it over Workers VPC (the `RELAY` binding, a VPC service on the existing Cloudflare Tunnel, so it has no
+the Worker reaches it over Workers VPC (the `RELAY` binding, a VPC service on a tunnel of its own, livescope-relay, run on coding as livescope-relay-tunnel.service, so it has no
 public hostname), every request carries a shared key (`RELAY_KEY`), and it only fetches those feeds' URLs. The OpenSky client is the Worker's secrets `OPENSKY_CLIENT_ID` and
 `OPENSKY_CLIENT_SECRET` (set in the dashboard, never in the repo). Cloudflare's Workers Builds deploys it on a push to
 `main` (`bash worker/build.sh`, then `npx wrangler deploy`). To try it (the OpenSky client, if any, in
@@ -125,7 +125,7 @@ cd livescope && npx wrangler dev
 ## Files
 
 ```
-deploy/        install-service.sh: the system service, its secrets and auto-deploy; install-relay.sh: the relay's service
+deploy/        install-service.sh: the system service, its secrets and auto-deploy; install-relay.sh: the relay's service and its tunnel
 relay/         relay.py: fetches the feeds that refuse Cloudflare, for the Worker (Workers VPC only, keyed, allowlisted)
 site.py        the site's settings and which providers it uses
 adsb.py        ADS-B traffic (adsb.lol, adsb.fi), OpenSky world + ocean estimates (North Atlantic Tracks), routes
