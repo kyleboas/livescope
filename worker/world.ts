@@ -30,7 +30,8 @@ type Pt = [number, number];
 type Route = [string, number | null, number | null, string, number | null, number | null] | null;
 type Track = { id: string; pts: Pt[]; way: number | null; fl: [number, number]; from: number | null; to: number | null };
 type Lost = { cs: string; lat: number; lon: number; trk: number; gs: number; alt: number; ts: number; nat?: [string, Pt[]] | null };
-type Row = [string, number, number, number, number, number, number, string, number];
+type Row = [string, number, number, number, number, number, number, string, number, string?, string?];   // [9], [10]: origin, destination (ends)
+const AIRLINE_CS = /^[A-Z]{3}\d[A-Z0-9]{0,4}$/;    // an airline's ICAO callsign (adsbdb has no routes for the rest)
 
 async function gzip(s: string): Promise<Uint8Array> {
   return new Uint8Array(await new Response(new Blob([s]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
@@ -203,6 +204,7 @@ export class LiveWorld extends DurableObject<LiveEnv> {
                  pyRound((alt || 0) * 3.28084 / 100), Math.trunc(st[3]), String(st[1] || "").trim(), st[8] ? 1 : 0]);
       }
       const est = this.estimate(t, ac);
+      this.ends(ac);                                  // [9], [10]: where each is from and going, when known
       this.body = JSON.stringify({ ok: true, t, every: this.every, src: "OpenSky", ac, est, ...(this.err ? { err: this.err } : {}) });
       await this.save();
       if (!this.authRetry || now() >= this.authRetry) this.err = null;
@@ -316,6 +318,18 @@ export class LiveWorld extends DurableObject<LiveEnv> {
       out.push([hx, pyRound(la, 3), pyRound(lo, 3), pyRound(mod(trk, 360)), v.gs, v.alt, Math.trunc(t), v.cs, to, Math.trunc(v.ts)]);
     }
     return out;
+  }
+
+  /** adsb.py's Routes.ends: airborne airline rows get their route's origin and destination appended ([9], [10]) when it's
+   * known and the aircraft is roughly between the two, so the airport's arrivals list has every flight going there;
+   * unknown ones are looked up in the background (after the page's asks) */
+  private ends(ac: Row[]) {
+    const known = this.routesGet(ac.filter(r => !r[8] && AIRLINE_CS.test(r[7])).map(r => r[7]), true);
+    for (const r of ac) {
+      const rt = !r[8] && known[r[7].toUpperCase()];
+      if (!rt || rt[1] == null || rt[2] == null || rt[4] == null || rt[5] == null) continue;
+      if (gcNm(r[1], r[2], rt[1], rt[2]) + gcNm(r[1], r[2], rt[4], rt[5]) <= gcNm(rt[1], rt[2], rt[4], rt[5]) * 1.3 + 80) r.push(rt[0], rt[3]);
+    }
   }
 
   /** /api/live/routes: known routes now; unknown ones are queued (a page's asks ahead of background ones) */
