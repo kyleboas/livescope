@@ -1,0 +1,21 @@
+// livescope's Cloudflare Worker. Workers Builds deploys it on a push to main: `bash worker/build.sh` (scope beside
+// this repo, its tools/build_site.py writing dist/), then `npx wrangler deploy`.
+//
+// Secrets (set in the dashboard, Worker -> Settings -> Variables and Secrets, never in this file): OPENSKY_CLIENT_ID and
+// OPENSKY_CLIENT_SECRET (a free OpenSky API client: the world every 90 s instead of every 15 min).
+{
+  "name": "livescope",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "dist/public",
+    "binding": "ASSETS",
+    // the API, and the build's data (which only the worker reads), go to the worker first; anything else is a file
+    "run_worker_first": ["/api/*", "/_data/*"]
+  },
+  // the OpenSky world, its ocean estimates and adsbdb routes: one object, so one snapshot and one budget for everyone
+  "durable_objects": { "bindings": [{ "name": "LIVE_WORLD", "class_name": "LiveWorld" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveWorld"] }],
+  "observability": { "enabled": true }
+  // livescope.kyleboas.com still goes to coding through the tunnel; scope-cf domain livescope moves it here.
+}
