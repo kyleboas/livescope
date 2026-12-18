@@ -1,14 +1,8 @@
 """livescope (https://livescope.kyleboas.com): real-world traffic from public ADS-B feeds."""
 import acars
 import adsb
-import board
-import boats
 import hazards
-import history
 import liveatc
-import memreport
-import swim
-import recent
 from scope.weather import Atis
 
 SITE = {
@@ -34,43 +28,11 @@ SITE = {
 }
 
 
-def flights():
-    """FAA TFMS flight data (swim.Flights) when its SCDS subscription is set up on this server, else None"""
-    cfg = swim.config("tfms")
-    if not cfg:
-        return None
-    if not swim.available():
-        print("livescope: SWIM tfms is configured but the Solace library isn't installed (deploy/install-service.sh)", flush=True)
-        return None
-    fl = swim.Flights()
-    swim.Feed("tfms", cfg, fl.on_message)
-    return fl
-
-
-def providers(airports=None):
+def providers():
     """The site's data: traffic is required; world, routes and atis are optional (left out = feature off)."""
-    m = memreport.mark                        # where the memory goes: memreport.py, in the journal
-    m("airports", airports)                    # scope's airports and runways (the page was loaded before this)
-    fl = flights()
-    m("swim", fl)
-    routes, traffic = adsb.Routes(fl, airports), adsb.Traffic()
-    m("routes", routes)
-    m("traffic", traffic)
-    world = adsb.World(routes, fl)
-    m("world", world)
-    tl = recent.Recent(world)
-    m("recent", tl)
-    ships = boats.Boats()
-    m("boats", ships)
-    hist = history.History(tl, airports)
-    m("history", hist)
+    routes = adsb.Routes()
+    traffic, world = adsb.Traffic(), adsb.World(routes)
     wx, ac, la, atis = hazards.Hazards(), acars.Acars(), liveatc.LiveAtc(), Atis()
-    brd = board.Board(hist, airports, fl, routes)
-    for name, obj in (("wx", wx), ("acars", ac), ("liveatc", la), ("atis", atis), ("board", brd)):
-        m(name, obj)
-    memreport.start()
     return {"traffic": traffic, "world": world, "routes": routes, "atis": atis,
-            "max_nm": adsb.MAX_NM, "features": ["aircraft", "acars", "boats", "wx", "history", "listen", "board", "liveatc"] + (["fplan"] if fl else []),
-            "endpoints": {"aircraft": traffic.detail, "boats": ships.get, "wx": wx.get, "acars": ac.endpoint, "liveatc": la.endpoint,
-                          "history": hist.endpoint, "board": brd.endpoint,
-                          **({"fplan": lambda s: fl.plan(s("cs", 8))} if fl else {})}}
+            "max_nm": adsb.MAX_NM, "features": ["aircraft", "acars", "wx", "listen", "liveatc"],
+            "endpoints": {"aircraft": traffic.detail, "wx": wx.get, "acars": ac.endpoint, "liveatc": la.endpoint}}
