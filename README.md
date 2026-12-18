@@ -60,6 +60,9 @@ or search for any airport by ICAO, IATA or name. Close in, runways are drawn to 
   airborne aircraft as a dot, from OpenSky's `/states/all`.
   - Anonymously, that's one snapshot every 15 min. Set `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`
     (a free OpenSky API client) to get one every 90 s.
+  - Each airline flight's dot carries where it's from and going (its adsbdb.com route, looked up in the background
+    for every airline callsign, 4 a second), when the aircraft is roughly between the two. So the airport's
+    arrivals list (BOARD under ARR / DEP) has every flight known to end there, however far out.
   - No free feed covers the oceans, so airliners that leave every receiver's range at cruise are
     carried on as estimates (hollow rings). Over the North Atlantic, one lined up on one of the day's North
     Atlantic Tracks (from natTrak, refreshed every 30 min) follows that track's waypoints, then heads for its

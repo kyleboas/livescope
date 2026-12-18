@@ -331,6 +331,7 @@ class World:
                 ac.append([st[0], round(st[6], 4), round(st[5], 4), round(st[10] or 0), round((st[9] or 0) * 1.94384),
                            round((alt or 0) * 3.28084 / 100), int(st[3]), (st[1] or "").strip(), 1 if st[8] else 0])
             est = self.estimate(t, ac)
+            self.routes.ends(ac)                          # r[9], r[10]: where each is from and going, when known
             body = json.dumps({"ok": True, "t": t, "every": self.every, "src": "OpenSky", "ac": ac, "est": est,
                                **({"err": self.err} if self.err else {})}, separators=(",", ":")).encode()
             gz = gzip.compress(body, 6)
@@ -557,6 +558,9 @@ class NatTracks:
         return best and (best[1], best[2])
 
 
+AIRLINE_CS = re.compile(r"[A-Z]{3}\d[A-Z0-9]{0,4}$")    # an airline's ICAO callsign (adsbdb has no routes for the rest)
+
+
 class Routes:
     """Routes by callsign: the scheduled route from adsbdb.com (crowd-sourced, so
     sometimes out of date: the page only believes one when the aircraft's position and climb/descent fit it),
@@ -603,6 +607,20 @@ class Routes:
                 else:
                     self.cache[cs] = (time.time(), r)
             time.sleep(1 / self.PER_S)
+
+    def ends(self, ac):
+        """The worldwide snapshot's airborne airline rows (World) get their route's origin and destination appended
+        (r[9], r[10]) when it's known and the aircraft is roughly between the two (the page's fit test), so the airport's
+        arrivals list has every flight going there, not only those near it. Unknown ones are looked up in the background
+        (after the page's asks), so a fresh start fills in over the first half hour or so."""
+        known = self.get([r[7] for r in ac if not r[8] and AIRLINE_CS.match(r[7])], background=True)
+        for r in ac:
+            rt = not r[8] and known.get(r[7].upper())
+            if not rt or None in (rt[1], rt[2], rt[4], rt[5]):
+                continue
+            if gc_nm(r[1], r[2], rt[1], rt[2]) + gc_nm(r[1], r[2], rt[4], rt[5]) <= gc_nm(rt[1], rt[2], rt[4], rt[5]) * 1.3 + 80:
+                r += [rt[0], rt[3]]
+        return ac
 
     def get(self, callsigns, background=False):
         """known routes now; unknown ones are queued (a page's asks ahead of background ones) and show up on a later call"""
