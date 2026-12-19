@@ -1,7 +1,7 @@
 """Real-world traffic for livescope: public ADS-B aggregators (readsb JSON, at most 250 nm around a
-point; adsb.lol, then adsb.fi), cached per area so everyone looking at the same place shares one
+point, from adsb.lol), cached per area so everyone looking at the same place shares one
 upstream request; OpenSky's worldwide snapshot with ocean estimates (along the day's North Atlantic Tracks
-where they fit); and adsbdb.com callsign routes.
+where they fit); and adsbdb.com callsign routes and aircraft owners.
 (ATIS and METARs come from scope.weather.)
 """
 import calendar
@@ -20,17 +20,17 @@ import urllib.request
 from scope.aircraft import Lookup
 from scope.core import R_NM, gc_brg, gc_dest, gc_nm
 
-SOURCES = (("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"),
-           ("adsb.fi", "https://opendata.adsb.fi/api/v2/lat/{lat}/lon/{lon}/dist/{nm}"))
+SOURCES = (("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"),)
 MAX_NM = 250
 FRESH_S = 2.0          # an area's traffic is refetched at most this often
 GAP_S = 0.4            # and upstream requests are spaced at least this far apart overall
 STALE_S = 30.0         # an area asked within this long is answered at once from its last answer while it's refetched
 WAIT_S = 6.0           # the longest an ask waits for a fetch (about one feed's timeout): then it gets what there is
 EMERG = ("7500", "7600", "7700")
-HEX_URLS = (("adsb.lol", "https://api.adsb.lol/v2/hex/{}"), ("adsb.fi", "https://opendata.adsb.fi/api/v2/hex/{}"))
+HEX_URLS = (("adsb.lol", "https://api.adsb.lol/v2/hex/{}"),)
+OWNER_URL = "https://api.adsbdb.com/v0/aircraft/{}"
 HEX_RE = re.compile(r"~?[0-9a-f]{6}")
-DB_KEYS = ("desc", "ownOp", "year")      # from the feed's aircraft database: adsb.fi sends them, adsb.lol doesn't
+DB_KEYS = ("desc", "ownOp", "year")      # the aircraft card's database fields: a feed record may carry them, else adsbdb.com
 
 
 def credential(name):
@@ -86,7 +86,7 @@ class Traffic:
         self.inflight = {}         # key -> Event, set when that area's fetch is done
         self.last = -1e9
         self.raw = {}              # hex -> (feed time, feed name, the feed's whole record): for one aircraft's card
-        self.db = {}               # hex -> (time, {desc, ownOp, year}) looked up on adsb.fi
+        self.db = {}               # hex -> (time, {desc, ownOp, year}) looked up on adsbdb.com
         self.db_lock, self.db_last = threading.Lock(), -1e9
         self.lookup = Lookup()
 
@@ -97,7 +97,7 @@ class Traffic:
                 with urllib.request.urlopen(req, timeout=5) as r:
                     d = json.load(r)
                 now = d.get("now") or time.time()
-                return name, d.get("ac") or d.get("aircraft") or [], now / 1000 if now > 1e11 else now   # ms (adsb.lol) or s (adsb.fi)
+                return name, d.get("ac") or d.get("aircraft") or [], now / 1000 if now > 1e11 else now   # ms (adsb.lol) or s
             except Exception:  # noqa: BLE001 - try the next source
                 continue
         return None, None, None
@@ -191,10 +191,12 @@ class Traffic:
         return None
 
     def owner(self, hx, rec):
-        """desc, ownOp and year from the feed's aircraft database (adsb.fi's, a second at most between lookups),
+        """desc and ownOp from adsbdb.com's aircraft database (a second at most between lookups),
         looked up in the background so the card doesn't wait for it: it fills in on the page's next ask"""
         if all(rec.get(k) for k in DB_KEYS[1:]):
             return {k: rec[k] for k in DB_KEYS if rec.get(k)}
+        if hx.startswith("~"):                           # no ICAO address: nothing to look up
+            return {}
         hit = self.db.get(hx)
         if hit and (hit[1] is None or time.time() - hit[0] < (86400 if hit[1] else 600)):
             return hit[1] or {}
@@ -204,8 +206,11 @@ class Traffic:
             with self.db_lock:
                 time.sleep(max(0.0, self.db_last + 1.1 - time.monotonic()))
                 self.db_last = time.monotonic()
-                got = self.by_hex(hx, HEX_URLS[1:])
-            self.db[hx] = (time.time(), {k: got[2][k] for k in DB_KEYS if got and got[2].get(k)})
+                try:
+                    got = self.get_json(OWNER_URL.format(urllib.parse.quote(hx)))
+                except Exception:  # noqa: BLE001 - unknown (404) or no answer: asked again in 10 minutes
+                    got = {}
+            self.db[hx] = (time.time(), adsbdb_owner(got))
         threading.Thread(target=ask, daemon=True).start()
         return {}
 
@@ -227,6 +232,15 @@ class Traffic:
         return {"ok": True, "hex": hx, "t": round(t, 1), "src": src, "ac": ac, "db": self.owner(hx, a),
                 "country": c, "typeinfo": self.lookup.type(a.get("t"))}
 
+
+
+def adsbdb_owner(d):
+    """{desc, ownOp} from an adsbdb.com /v0/aircraft answer"""
+    a = (d.get("response") or {}).get("aircraft") if isinstance(d.get("response"), dict) else None
+    if not a:
+        return {}
+    desc = " ".join(x for x in (a.get("manufacturer"), a.get("type")) if x)
+    return {k: v for k, v in (("desc", desc), ("ownOp", a.get("registered_owner") or "")) if v}
 
 
 class World:
