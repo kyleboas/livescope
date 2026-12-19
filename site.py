@@ -13,7 +13,7 @@ SITE = {
     "port": 8799,
     "about": "real ADS-B traffic anywhere, on a STARS-style scope that zooms out to the globe",
     # links shown in the page: the feed by name, and an aircraft's page by its ICAO hex
-    "src_links": {"adsb.lol": "https://adsb.lol", "adsb.fi": "https://adsb.fi"},
+    "src_links": {"adsb.lol": "https://adsb.lol"},
     "hex_link": ["https://adsb.lol/?icao={hex}", "{HEX} on adsb.lol"],
     "world_link": ["https://opensky-network.org", "OpenSky"],
     # live audio in the airport card: ICAO -> [[label, stream URL], ...], any MP3/AAC/Ogg stream the browser can

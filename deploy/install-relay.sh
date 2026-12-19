@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install livescope's relay (relay/relay.py) on coding: the small fetcher livescope's Cloudflare Worker uses for the
-# feeds that refuse Cloudflare's addresses (adsb.lol, adsb.fi, OpenSky's login). Run on coding:
+# feeds that refuse Cloudflare's addresses (adsb.lol, OpenSky's login). Run on coding:
 #
 #   sudo bash deploy/install-relay.sh
 #
