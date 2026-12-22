@@ -26,6 +26,7 @@ FRESH_S = 2.0          # an area's traffic is refetched at most this often
 GAP_S = 0.4            # and upstream requests are spaced at least this far apart overall
 STALE_S = 30.0         # an area asked within this long is answered at once from its last answer while it's refetched
 WAIT_S = 6.0           # the longest an ask waits for a fetch (about one feed's timeout): then it gets what there is
+HOLD_S = (5.0, 120.0)  # refused as too many requests (429): nothing is asked for this long, doubling each time up to the last
 EMERG = ("7500", "7600", "7700")
 HEX_URLS = (("adsb.lol", "https://api.adsb.lol/v2/hex/{}"),)
 OWNER_URL = "https://api.adsbdb.com/v0/aircraft/{}"
@@ -85,19 +86,39 @@ class Traffic:
         self.cache = {}            # key -> (monotonic time, state)
         self.inflight = {}         # key -> Event, set when that area's fetch is done
         self.last = -1e9
+        self.held, self.hold = -1e9, 0.0      # adsb.lol refused us (429): not asked before this (monotonic), and the wait that was
         self.raw = {}              # hex -> (feed time, feed name, the feed's whole record): for one aircraft's card
         self.db = {}               # hex -> (time, {desc, ownOp, year}) looked up on adsbdb.com
         self.db_lock, self.db_last = threading.Lock(), -1e9
         self.lookup = Lookup()
 
+    def refused(self, e):
+        """a 429: asked again only after a while, longer each time. Asking on at the usual pace can keep the limit going"""
+        try:
+            after = float(e.headers.get("Retry-After") or 0)
+        except ValueError:
+            after = 0.0
+        with self.lock:
+            if time.monotonic() < self.held:                     # another ask, sent before this one was refused
+                return
+            self.hold = min(HOLD_S[1], max(HOLD_S[0], self.hold * 2, after))
+            self.held = time.monotonic() + self.hold
+        print(f"livescope: adsb.lol: too many requests, waiting {self.hold:.0f} s", file=sys.stderr, flush=True)
+
     def fetch(self, lat, lon, nm):
         for name, url in SOURCES:
+            if time.monotonic() < self.held:
+                break
             try:
                 req = urllib.request.Request(url.format(lat=lat, lon=lon, nm=nm), headers={"User-Agent": "livescope/1"})
                 with urllib.request.urlopen(req, timeout=5) as r:
                     d = json.load(r)
+                self.hold = 0.0
                 now = d.get("now") or time.time()
                 return name, d.get("ac") or d.get("aircraft") or [], now / 1000 if now > 1e11 else now   # ms (adsb.lol) or s
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    self.refused(e)
             except Exception:  # noqa: BLE001 - try the next source
                 continue
         return None, None, None
@@ -134,7 +155,8 @@ class Traffic:
             if acs is None:
                 with self.lock:
                     hit = self.cache.get(key)
-                st = {**(hit[1] if hit else {"aircraft": [], "t": time.time(), "src": None}), "ok": False}
+                st = {**(hit[1] if hit else {"aircraft": [], "t": time.time(), "src": None}), "ok": False,
+                      "err": "rate limited" if time.monotonic() < self.held else ""}
             else:
                 seen = {}
                 for o in (convert(a, now, key[0], key[1]) for a in acs):
@@ -178,8 +200,14 @@ class Traffic:
     def by_hex(self, hx, sources=HEX_URLS):
         """(feed time, feed name, record) for one aircraft straight from a feed, or None"""
         for name, url in sources:
+            if time.monotonic() < self.held:
+                break
             try:
                 d = self.get_json(url.format(urllib.parse.quote(hx)))
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    self.refused(e)
+                continue
             except Exception:  # noqa: BLE001 - try the next feed
                 continue
             now = d.get("now") or time.time()
