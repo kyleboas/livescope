@@ -5,7 +5,8 @@ map, airport, procedure, ground-map, ATIS and METAR data. livescope's own data s
 
 - **Live positions** from FlyItalyADSB (<https://flyitalyadsb.com>, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), else adsb.lol (ODbL).
 - **The worldwide picture** from The OpenSky Network (<https://opensky-network.org>, non-commercial use).
-- **Scheduled routes** from adsbdb.com.
+- **Scheduled routes** from Virtual Radar Server's standing data (<https://github.com/vradarserver/standing-data>, CC0), as served by adsb.lol,
+  else from adsbdb.com.
 - **Owner/operator and type description** from adsbdb.com's aircraft database.
 - **ACARS messages** from airframes.io (<https://app.airframes.io>): data provided by Airframes.io and its community of feeders.
 - **SIGMETs, G-AIRMETs, CWAs and PIREPs** from the NOAA/NWS Aviation Weather Center (<https://aviationweather.gov>). US

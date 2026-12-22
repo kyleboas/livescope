@@ -1,7 +1,7 @@
 """Real-world traffic for livescope: public ADS-B aggregators (readsb JSON, at most 250 nm around a
 point, from FlyItalyADSB, else adsb.lol), cached per area so everyone looking at the same place shares one
 upstream request; OpenSky's worldwide snapshot with ocean estimates (along the day's North Atlantic Tracks
-where they fit); and adsbdb.com callsign routes and aircraft owners.
+where they fit); callsign routes (Virtual Radar Server's standing data, else adsbdb.com); and adsbdb.com aircraft owners.
 (ATIS and METARs come from scope.weather.)
 """
 import calendar
@@ -145,7 +145,8 @@ def convert(a, now, lat0, lon0):
 
 
 class Traffic:
-    def __init__(self):
+    def __init__(self, routes=None):
+        self.routes = routes       # told where aircraft are, to pick each one's leg
         self.feeds = feeds()
         self.lock = threading.Lock()
         self.cache = {}            # key -> (monotonic time, state)
@@ -225,6 +226,8 @@ class Traffic:
                 for o in (convert(a, now, key[0], key[1]) for a in acs):
                     if o and (o["id"] not in seen or o["ts"] > seen[o["id"]]["ts"]):
                         seen[o["id"]] = o
+                if self.routes:
+                    self.routes.note((o["cs"], o["lat"], o["lon"], o["hdg"], o["alt"], o["vs"]) for o in seen.values() if o["air"])
                 st = {"ok": True, "t": now, "src": src, "center": [key[0], key[1]], "nm": key[2], "aircraft": list(seen.values())}
             with self.lock:
                 if acs is not None:
@@ -660,21 +663,76 @@ class NatTracks:
 AIRLINE_CS = re.compile(r"[A-Z]{3}\d[A-Z0-9]{0,4}$")    # an airline's ICAO callsign (adsbdb has no routes for the rest)
 
 
+def leg_fit(leg, p):
+    """how far out of its way an aircraft at p (lat, lon, track, alt ft, vs) would be flying this leg [orig, olat, olon, dest,
+    dlat, dlon]: 1 is right on it; None when it can't be on it: off to one side, flying away from its destination, too high to
+    be landing there or to have just left, descending where it left or climbing where it lands (the page's tests, and more)"""
+    if None in (leg[1], leg[2], leg[4], leg[5]):
+        return None
+    lat, lon, trk, alt, vs = p
+    do, dd, tot = gc_nm(lat, lon, leg[1], leg[2]), gc_nm(lat, lon, leg[4], leg[5]), gc_nm(leg[1], leg[2], leg[4], leg[5])
+    if do + dd > tot * 1.3 + 80:
+        return None
+    if alt > 9000 + 400 * dd or alt > 9000 + 700 * do:
+        return None
+    if tot > 150 and (do < dd and do < 120 and vs < -500 or dd < do and dd < 120 and vs > 500):
+        return None
+    if dd > 40 and do > 40 and abs((gc_brg(lat, lon, leg[4], leg[5]) - trk + 540) % 360 - 180) > 100:
+        return None
+    return (do + dd + 20) / (tot + 20)
+
+
 class Routes:
-    """Routes by callsign: the scheduled route from adsbdb.com (crowd-sourced, so
-    sometimes out of date: the page only believes one when the aircraft's position and climb/descent fit it),
-    looked up in the background, a few a second, and kept for 6 hours (unknown callsigns for 1)."""
+    """Routes by callsign: the scheduled route from Virtual Radar Server's standing data (updated daily, as adsb.lol serves
+    it), else from adsbdb.com. A callsign often flies several legs a day (A-B-C, A-B-A), so every leg is kept, and the one given
+    is the one that fits where the aircraft is (see note()); None when none does, so a wrong route isn't passed on.
+    Looked up in the background, a few a second, and kept for 6 hours (unknown callsigns for 1)."""
+    VRS_URL = "https://vrs-standing-data.adsb.lol/routes/{}/{}.json"
     URL = "https://api.adsbdb.com/v0/callsign/{}"
     TTL, TTL_NONE, PER_S = 6 * 3600, 3600, 4
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.cache = {}            # callsign -> (time, [orig, olat, olon, dest, dlat, dlon] or None)
+        self.cache = {}            # callsign -> (time, [leg, ...] or None); a leg: [orig, olat, olon, dest, dlat, dlon]
+        self.at = {}               # callsign -> (time, (lat, lon, track, alt ft, vs)): where it was last seen
         self.queue = []
         self.wake = threading.Event()
         threading.Thread(target=self.worker, daemon=True).start()
 
+    def note(self, rows):
+        """where aircraft are now, [(callsign, lat, lon, track, alt ft, vs), ...], for picking the leg each is on"""
+        now = time.time()
+        at = {cs.strip().upper(): (now, tuple(p)) for cs, *p in rows if cs}
+        with self.lock:
+            self.at.update(at)
+            if len(self.at) > 40000:
+                self.at = {k: v for k, v in self.at.items() if now - v[0] < 3600}
+
+    def leg(self, cs, legs):
+        """the leg an aircraft is on, or None when it's on none of them; its first when it hasn't been seen lately"""
+        hit = self.at.get(cs)
+        if not legs or not hit or time.time() - hit[0] > 6 * 3600:
+            return legs[0] if legs else None
+        fits = [(f, i) for i, f in enumerate(leg_fit(x, hit[1]) for x in legs) if f is not None]
+        return legs[min(fits)[1]] if fits else None
+
     def lookup(self, cs):
+        """a callsign's legs, None when it has no known route, "retry" on network trouble"""
+        req = urllib.request.Request(self.VRS_URL.format(cs[:2], cs), headers={"User-Agent": "livescope/1"})
+        try:
+            with urllib.request.urlopen(req, timeout=6) as r:
+                aps = [[a.get("icao"), a.get("lat"), a.get("lon")] for a in json.load(r).get("_airports") or []]
+            legs = [a + b for a, b in zip(aps, aps[1:]) if a[0] and b[0] and a[0] != b[0]]
+            if legs:
+                return legs
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                return "retry"
+        except Exception:  # noqa: BLE001 - network trouble: try again later
+            return "retry"
+        return self.lookup_adsbdb(cs)
+
+    def lookup_adsbdb(self, cs):
         req = urllib.request.Request(self.URL.format(cs), headers={"User-Agent": "livescope/1"})
         try:
             with urllib.request.urlopen(req, timeout=6) as r:
@@ -688,7 +746,7 @@ class Routes:
         o, d = fr.get("origin") or {}, fr.get("destination") or {}
         if not o.get("icao_code") or not d.get("icao_code"):
             return None
-        return [o["icao_code"], o.get("latitude"), o.get("longitude"), d["icao_code"], d.get("latitude"), d.get("longitude")]
+        return [[o["icao_code"], o.get("latitude"), o.get("longitude"), d["icao_code"], d.get("latitude"), d.get("longitude")]]
 
     def worker(self):
         while True:
@@ -712,6 +770,7 @@ class Routes:
         (r[9], r[10]) when it's known and the aircraft is roughly between the two (the page's fit test), so the airport's
         arrivals list has every flight going there, not only those near it. Unknown ones are looked up in the background
         (after the page's asks), so a fresh start fills in over the first half hour or so."""
+        self.note((r[7], r[1], r[2], r[3], r[5] * 100, 0) for r in ac if not r[8])
         known = self.get([r[7] for r in ac if not r[8] and AIRLINE_CS.match(r[7])], background=True)
         for r in ac:
             rt = not r[8] and known.get(r[7].upper())
@@ -731,7 +790,7 @@ class Routes:
                     continue
                 hit = self.cache.get(cs)
                 if hit and hit[0] and now - hit[0] < (self.TTL if hit[1] else self.TTL_NONE):
-                    out[cs] = hit[1]
+                    out[cs] = self.leg(cs, hit[1])
                 elif not (hit and hit[0] == 0):          # not already queued
                     self.cache[cs] = (0, None)
                     if background:

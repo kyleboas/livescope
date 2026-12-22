@@ -31,7 +31,7 @@ SITE = {
 def providers():
     """The site's data: traffic is required; world, routes and atis are optional (left out = feature off)."""
     routes = adsb.Routes()
-    traffic, world = adsb.Traffic(), adsb.World(routes)
+    traffic, world = adsb.Traffic(routes), adsb.World(routes)
     wx, ac, la, atis = hazards.Hazards(), acars.Acars(), liveatc.LiveAtc(), Atis()
     return {"traffic": traffic, "world": world, "routes": routes, "atis": atis,
             "max_nm": adsb.MAX_NM, "features": ["aircraft", "acars", "wx", "listen", "liveatc"],
