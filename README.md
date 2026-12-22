@@ -2,7 +2,7 @@
 
 A watch-only, STARS-style scope of real-world air traffic, live at https://livescope.kyleboas.com.
 
-ADS-B positions come from adsb.lol. The feed covers up to 250 nm around the
+ADS-B positions come from FlyItalyADSB (with a free key), else adsb.lol. The feeds cover up to 250 nm around the
 middle of the view, and positions are eased between reports. You can zoom out to an orthographic globe,
 or search for any airport by ICAO, IATA or name. Close in, runways are drawn to scale.
 
@@ -95,11 +95,12 @@ git clone https://github.com/kyleboas/livescope
 python3 scope/server.py livescope --port 8799     # Python 3.10+, standard library only
 ```
 
-Then open http://localhost:8799. Optional: `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` for the faster worldwide picture.
+Then open http://localhost:8799. Optional: `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` for the faster worldwide picture, and
+`FLYITALYADSB_KEY` (free at https://flyitalyadsb.com/data/api/) for the traffic: without it only adsb.lol is asked, 500 times a day at most.
 
-On a server, `deploy/install-service.sh` installs it as a locked-down system service that takes the OpenSky
-client from agent-secrets (`sudo secret livescope opensky-client-id`, `sudo secret livescope
-opensky-client-secret`, then `sudo bash deploy/install-service.sh`) and pulls both repos every minute, so a
+On a server, `deploy/install-service.sh` installs it as a locked-down system service that takes the FlyItalyADSB
+key and OpenSky client from agent-secrets (`sudo secret livescope flyitalyadsb-key`, `opensky-client-id` and
+`opensky-client-secret` the same way, then `sudo bash deploy/install-service.sh`) and pulls both repos every minute, so a
 push to GitHub deploys.
 
 ## Cloudflare Workers
@@ -128,7 +129,7 @@ cd livescope && npx wrangler dev
 deploy/        install-service.sh: the system service, its secrets and auto-deploy; install-relay.sh: the relay's service
 relay/         relay.py: fetches the feeds that refuse Cloudflare, for the Worker (Workers VPC only, keyed, allowlisted)
 site.py        the site's settings and which providers it uses
-adsb.py        ADS-B traffic (adsb.lol), OpenSky world + ocean estimates (North Atlantic Tracks), routes
+adsb.py        ADS-B traffic (FlyItalyADSB, adsb.lol), OpenSky world + ocean estimates (North Atlantic Tracks), routes
 hazards.py     SIGMETs, G-AIRMETs, CWAs and PIREPs (aviationweather.gov) for the weather layers
 acars.py       ACARS messages for the aircraft card, from airframes.io
 liveatc.py     finds the LiveATC.net feed for a frequency in the airport card

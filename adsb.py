@@ -1,5 +1,5 @@
 """Real-world traffic for livescope: public ADS-B aggregators (readsb JSON, at most 250 nm around a
-point, from adsb.lol), cached per area so everyone looking at the same place shares one
+point, from FlyItalyADSB, else adsb.lol), cached per area so everyone looking at the same place shares one
 upstream request; OpenSky's worldwide snapshot with ocean estimates (along the day's North Atlantic Tracks
 where they fit); and adsbdb.com callsign routes and aircraft owners.
 (ATIS and METARs come from scope.weather.)
@@ -20,14 +20,12 @@ import urllib.request
 from scope.aircraft import Lookup
 from scope.core import R_NM, gc_brg, gc_dest, gc_nm
 
-SOURCES = (("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"),)
 MAX_NM = 250
-FRESH_S = 2.0          # an area's traffic is refetched at most this often
+FRESH_S = 5.0          # an area's traffic is refetched at most this often
 GAP_S = 0.4            # and upstream requests are spaced at least this far apart overall
 STALE_S = 30.0         # an area asked within this long is answered at once from its last answer while it's refetched
 WAIT_S = 6.0           # the longest an ask waits for a fetch (about one feed's timeout): then it gets what there is
 EMERG = ("7500", "7600", "7700")
-HEX_URLS = (("adsb.lol", "https://api.adsb.lol/v2/hex/{}"),)
 OWNER_URL = "https://api.adsbdb.com/v0/aircraft/{}"
 HEX_RE = re.compile(r"~?[0-9a-f]{6}")
 DB_KEYS = ("desc", "ownOp", "year")      # the aircraft card's database fields: a feed record may carry them, else adsbdb.com
@@ -44,6 +42,73 @@ def credential(name):
         except OSError:
             pass
     return os.environ.get(name.upper().replace("-", "_"), "").strip()
+
+
+class Feed:
+    """One ADS-B aggregator and its request budget: at most `per_min` requests in any minute, of which refetches of
+    areas already on screen may use `refetch` (the rest is kept for new areas and aircraft cards). Refetches slow down
+    while the month's use runs ahead of its quota (FlyItalyADSB says both in each answer's X-FIA- headers), and a feed
+    that answers 429 is left alone until its Retry-After."""
+
+    def __init__(self, name, area, hexurl, per_min, refetch, headers=None):
+        self.name, self.area, self.hexurl = name, area, hexurl
+        self.per_min, self.refetch = per_min, refetch
+        self.headers = {"User-Agent": "livescope/1", **(headers or {})}
+        self.lock = threading.Lock()
+        self.sent = []             # monotonic times of the last minute's requests
+        self.until = -1e9          # paused until (monotonic)
+        self.ahead = False         # this month's use is ahead of its quota
+
+    def take(self, refetch=False):
+        """book one request; False when the feed is paused or its budget is spent for now"""
+        with self.lock:
+            now = time.monotonic()
+            self.sent = [t for t in self.sent if now - t < 60]
+            most = (self.refetch // 4 if self.ahead else self.refetch) if refetch else self.per_min
+            if now < self.until or len(self.sent) >= most:
+                return False
+            self.sent.append(now)
+            return True
+
+    def month(self, headers):
+        try:
+            used, quota = int(headers["X-FIA-Used-Month"]), int(headers["X-FIA-Quota-Month"])
+        except (KeyError, TypeError, ValueError):
+            return
+        d = time.gmtime()
+        gone = (d.tm_mday - 1 + d.tm_hour / 24) / calendar.monthrange(d.tm_year, d.tm_mon)[1]
+        self.ahead = used > quota * min(0.98, gone + 0.1)          # a tenth of the month's quota in hand
+
+    def ask(self, url, timeout=5):
+        """(records, feed time) from one of this feed's URLs"""
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=self.headers), timeout=timeout) as r:
+                self.month(r.headers)
+                d = json.load(r)
+        except urllib.error.HTTPError as e:
+            pause = 0
+            if e.code == 429:
+                retry = (e.headers.get("Retry-After") or e.headers.get("X-RateLimit-Reset") or "").strip()
+                pause = min(86400, max(5, int(retry))) if retry.isdigit() else 60
+            elif e.code in (401, 403):                             # a bad key, or refused: try again in 10 minutes
+                pause = 600
+            if pause:
+                self.until = time.monotonic() + pause
+                print(f"livescope: {self.name} answered HTTP {e.code}, left alone for {pause} s", file=sys.stderr, flush=True)
+            raise
+        now = d.get("now") or time.time()
+        return d.get("ac") or d.get("aircraft") or [], now / 1000 if now > 1e11 else now      # ms or s
+
+
+def feeds():
+    """the feeds in the order they're asked: FlyItalyADSB when there's a key for it (30 requests a minute and 300,000 a
+    month on its free plan), then adsb.lol (500 a day without a key)"""
+    key, out = credential("flyitalyadsb-key"), []
+    if key:
+        base = "https://api.flyitalyadsb.com/api/aircraft/v2"
+        out.append(Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/{}", 28, 22, {"X-Api-Key": key}))
+    out.append(Feed("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}", "https://api.adsb.lol/v2/hex/{}", 30, 30))
+    return out
 
 
 AREAS = ((15, 0.05), (30, 0.1), (60, 0.2), (90, 0.25), (120, 0.4), (180, 0.5), (MAX_NM, 1.0))   # radius nm, grid step °
@@ -81,6 +146,7 @@ def convert(a, now, lat0, lon0):
 
 class Traffic:
     def __init__(self):
+        self.feeds = feeds()
         self.lock = threading.Lock()
         self.cache = {}            # key -> (monotonic time, state)
         self.inflight = {}         # key -> Event, set when that area's fetch is done
@@ -91,15 +157,32 @@ class Traffic:
         self.lookup = Lookup()
 
     def fetch(self, lat, lon, nm):
-        for name, url in SOURCES:
-            try:
-                req = urllib.request.Request(url.format(lat=lat, lon=lon, nm=nm), headers={"User-Agent": "livescope/1"})
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    d = json.load(r)
-                now = d.get("now") or time.time()
-                return name, d.get("ac") or d.get("aircraft") or [], now / 1000 if now > 1e11 else now   # ms (adsb.lol) or s
-            except Exception:  # noqa: BLE001 - try the next source
+        for f in self.feeds:
+            if not f.take():
                 continue
+            try:
+                return f.name, *f.ask(f.area.format(lat=lat, lon=lon, nm=nm))
+            except Exception:  # noqa: BLE001 - try the next feed
+                continue
+        return None, None, None
+
+    def refetch(self, lat, lon, nm):
+        """fetch() for an area answered lately. While the first feed is only pacing itself, the area keeps its last
+        answer (("", None, None)): the backup's small daily budget is for when the first one is down"""
+        f = self.feeds[0]
+        if time.monotonic() < f.until:
+            return self.fetch(lat, lon, nm)
+        if not f.take(refetch=True):
+            return "", None, None
+        try:
+            return f.name, *f.ask(f.area.format(lat=lat, lon=lon, nm=nm))
+        except Exception:  # noqa: BLE001 - try the others
+            for f in self.feeds[1:]:
+                if f.take():
+                    try:
+                        return f.name, *f.ask(f.area.format(lat=lat, lon=lon, nm=nm))
+                    except Exception:  # noqa: BLE001
+                        continue
         return None, None, None
 
     def get(self, lat, lon, nm):
@@ -119,18 +202,20 @@ class Traffic:
                     return hit[1]
                 self.last = time.monotonic() + max(0.0, wait)    # this area's upstream slot
                 busy = self.inflight[key] = threading.Event()
-                threading.Thread(target=self.refresh, args=(key, max(0.0, wait), busy), daemon=True).start()
+                threading.Thread(target=self.refresh, args=(key, max(0.0, wait), busy, age < STALE_S), daemon=True).start()
             if age < STALE_S:
                 return hit[1]
         busy.wait(WAIT_S)                                        # new (or stale): wait for the fetch, a while
         hit = self.cache.get(key)
         return hit[1] if hit else {"ok": False, "aircraft": [], "t": time.time(), "src": None}
 
-    def refresh(self, key, wait, busy):
+    def refresh(self, key, wait, busy, again=False):
         """fetch an area into the cache (its booked slot first), in the background: whoever asked doesn't wait on it"""
         try:
             time.sleep(wait)
-            src, acs, now = self.fetch(*key)
+            src, acs, now = (self.refetch if again else self.fetch)(*key)
+            if src == "":                                        # no budget for it just now: a later ask refetches it
+                return
             if acs is None:
                 with self.lock:
                     hit = self.cache.get(key)
@@ -175,18 +260,18 @@ class Traffic:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
 
-    def by_hex(self, hx, sources=HEX_URLS):
+    def by_hex(self, hx):
         """(feed time, feed name, record) for one aircraft straight from a feed, or None"""
-        for name, url in sources:
+        for f in self.feeds:
+            if not f.take():
+                continue
             try:
-                d = self.get_json(url.format(urllib.parse.quote(hx)))
+                acs, now = f.ask(f.hexurl.format(urllib.parse.quote(hx)))
             except Exception:  # noqa: BLE001 - try the next feed
                 continue
-            now = d.get("now") or time.time()
-            now = now / 1000 if now > 1e11 else now
-            for a in d.get("ac") or d.get("aircraft") or []:
+            for a in acs:
                 if (a.get("hex") or "").lower() == hx:
-                    return now - (a.get("seen") or 0), name, a
+                    return now - (a.get("seen") or 0), f.name, a
             return None
         return None
 
