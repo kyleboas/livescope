@@ -1,0 +1,162 @@
+require "tmpdir"
+
+default_platform(:ios)
+
+# The upload broker (livescope-upload, see upload-broker/) only accepts
+# com.kyleboas.livescope builds from ~/livescope-builds.
+BUILDS_DIR = File.expand_path("~/livescope-builds")
+
+# Divernote's signing keychain: only the Apple Distribution identity, so a
+# build over SSH never needs the login keychain unlocked.
+SIGNING_KEYCHAIN = File.expand_path("~/Library/Keychains/divernote-signing.keychain-db")
+
+SCHEME = "Livescope"
+BUNDLE_ID = "com.kyleboas.livescope"
+PROFILE = "livescope"
+WHAT_TO_TEST = "ios/fastlane/what-to-test.txt"
+
+# The team ID stays out of git: DEVELOPMENT_TEAM in ios/Local.xcconfig (see README).
+def team_id
+  local = File.expand_path("../Local.xcconfig", __dir__)
+  team = File.exist?(local) && File.read(local)[/^\s*DEVELOPMENT_TEAM\s*=\s*(\w+)/, 1]
+  team || UI.user_error!("Put DEVELOPMENT_TEAM = <team id> in #{local}")
+end
+# Only merges that touched the iOS app are listed in What to Test.
+CHANGED_PATHS = %w[ios].freeze
+
+# TestFlight refuses What to Test over 4000 characters.
+WHAT_TO_TEST_LIMIT = 4000
+
+# Both lanes ship the same app, so they share one record of the last upload.
+def last_shipped_file
+  File.join(BUILDS_DIR, "last.commit")
+end
+
+def last_shipped(repo, head)
+  return nil unless File.exist?(last_shipped_file)
+  commit = File.read(last_shipped_file).strip
+  system("git", "-C", repo, "merge-base", "--is-ancestor", commit, head, err: File::NULL) ? commit : nil
+end
+
+# One line per merge into main since `since`: a merged PR's title, otherwise
+# the commit's subject.
+def changes_since(repo, since, head)
+  return [] unless since
+  log = `git -C #{repo.shellescape} log --first-parent --format=%s%x1f%b%x1e #{since}..#{head} -- #{CHANGED_PATHS.map(&:shellescape).join(" ")}`
+  log.split("\x1e").map(&:strip).reject(&:empty?).map do |entry|
+    subject, body = entry.split("\x1f", 2)
+    title = body.to_s.lines.map(&:strip).find { |l| !l.empty? } if subject.start_with?("Merge pull request")
+    title || subject
+  end
+end
+
+def what_to_test(changes, notes)
+  changes = changes.dup
+  loop do
+    return notes if changes.empty?
+    text = "New in this build:\n#{changes.map { |c| "- #{c}" }.join("\n")}\n\n#{notes}"
+    return text if text.length <= WHAT_TO_TEST_LIMIT
+    changes.pop
+  end
+end
+
+platform :ios do
+  desc "Build livescope from origin/main and upload it for internal testers. upload:false only builds it."
+  lane :alpha do |options|
+    ship(options.merge(audience: "internal"))
+  end
+
+  desc "Build livescope from origin/main, upload it and send it to external testers. upload:false only builds it."
+  lane :beta do |options|
+    ship(options.merge(audience: "external"))
+  end
+
+  private_lane :ship do |options|
+    upload = options[:upload] != false
+    unless File.exist?(SIGNING_KEYCHAIN)
+      UI.user_error!("#{SIGNING_KEYCHAIN} is missing; set it up with Divernote's ios/signing-keychain")
+    end
+
+    # Build exactly what is on GitHub, whatever the local checkout looks like.
+    repo = sh("git", "rev-parse", "--show-toplevel", log: false).strip
+    sh("git", "-C", repo, "fetch", "origin", "main")
+    commit = sh("git", "-C", repo, "rev-parse", "origin/main", log: false).strip
+
+    # main's commit count only grows, so it is normally a new build number. If
+    # App Store Connect already has it, Xcode's export raises it past the
+    # latest upload. BUILD_NUMBER overrides it.
+    build = ENV["BUILD_NUMBER"] || sh("git", "-C", repo, "rev-list", "--count", commit, log: false).strip
+
+    FileUtils.mkdir_p(BUILDS_DIR)
+    worktree = Dir.mktmpdir("livescope-ios")
+    output_dir = upload ? BUILDS_DIR : Dir.mktmpdir("livescope-ios-ipa")
+    sh("git", "-C", repo, "worktree", "add", "--detach", worktree, commit)
+    notes_source = File.join(worktree, WHAT_TO_TEST)
+    notes = File.exist?(notes_source) ? File.read(notes_source).strip : ""
+    changes = changes_since(repo, last_shipped(repo, commit), commit)
+    begin
+      # security prompts on the terminal, so the password never passes through
+      # fastlane. The keychain is locked again below, whatever happens.
+      system("security", "unlock-keychain", SIGNING_KEYCHAIN) or
+        UI.user_error!("Could not unlock #{SIGNING_KEYCHAIN}")
+
+      # The Xcode project is generated, not committed.
+      app_dir = File.join(worktree, "ios")
+      sh("xcodegen", "--quiet", "--spec", File.join(app_dir, "project.yml"))
+
+      # Built unsigned and signed on export, which needs a distribution profile
+      # only, not a registered device.
+      project = File.join(app_dir, "Livescope.xcodeproj")
+      archive = File.join(worktree, "build/Livescope.xcarchive")
+      build_app(
+        project: project,
+        scheme: SCHEME,
+        skip_package_ipa: true,
+        skip_profile_detection: true,
+        xcargs: "CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION=#{build}",
+        derived_data_path: File.join(worktree, "build"),
+        archive_path: archive
+      )
+      ipa = build_app(
+        project: project,
+        scheme: SCHEME,
+        skip_build_archive: true,
+        archive_path: archive,
+        export_method: "app-store",
+        # A profile made on developer.apple.com and installed by double-clicking it.
+        export_options: {
+          signingStyle: "manual",
+          teamID: team_id,
+          signingCertificate: "Apple Distribution",
+          provisioningProfiles: { BUNDLE_ID => PROFILE },
+          manageAppVersionAndBuildNumber: true
+        },
+        skip_profile_detection: true,
+        output_directory: output_dir,
+        output_name: "#{SCHEME}-#{build}"
+      )
+    ensure
+      system("security", "lock-keychain", SIGNING_KEYCHAIN)
+      sh("git", "-C", repo, "worktree", "remove", "--force", worktree)
+    end
+
+    # Name the build by the number it actually carries.
+    build = get_ipa_info_plist_value(ipa: ipa, key: "CFBundleVersion")
+    renamed = File.join(File.dirname(ipa), "#{SCHEME}-#{build}.ipa")
+    File.rename(ipa, renamed) unless renamed == ipa
+    ipa = renamed
+
+    if upload
+      # The App Store Connect key stays root-only; the broker uploads with it,
+      # sets What to Test and, for "external", sends the build to those groups.
+      UI.user_error!("#{WHAT_TO_TEST} is empty") if notes.empty?
+      notes_file = File.join(File.dirname(ipa), "#{SCHEME}-#{build}.txt")
+      File.write(notes_file, what_to_test(changes, notes))
+      sh("livescope-upload", ipa, notes_file, options[:audience])
+      File.write(last_shipped_file, "#{commit}\n")
+      UI.success("Build #{build} (#{commit[0, 7]}) of livescope uploaded for #{options[:audience]} testers")
+    else
+      UI.success("Build #{build} (#{commit[0, 7]}) built at #{ipa}")
+    end
+  end
+end
