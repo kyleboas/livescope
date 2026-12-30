@@ -3,7 +3,7 @@
 //
 // Secrets (set in the dashboard, Worker -> Settings -> Variables and Secrets, never in this file): OPENSKY_CLIENT_ID and
 // OPENSKY_CLIENT_SECRET (a free OpenSky API client: the world every 90 s instead of every 15 min), and RELAY_KEY (the
-// relay's shared key, worker/relay.ts; its RELAY binding, a Workers VPC service, is added here once that service exists).
+// relay's shared key, worker/relay.ts; without it the feeds are asked straight from Cloudflare).
 {
   "name": "livescope",
   "main": "worker/index.ts",
@@ -17,6 +17,8 @@
   // the OpenSky world, its ocean estimates and adsbdb routes: one object, so one snapshot and one budget for everyone
   "durable_objects": { "bindings": [{ "name": "LIVE_WORLD", "class_name": "LiveWorld" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveWorld"] }],
+  // livescope's relay on coding (127.0.0.1:8804), through the livescope-relay tunnel (deploy/install-relay.sh)
+  "vpc_services": [{ "binding": "RELAY", "service_id": "01a2c855-11d3-7333-9868-82eb7ff1f0ae", "remote": true }],
   "observability": { "enabled": true }
   // livescope.kyleboas.com still goes to coding through the tunnel; scope-cf domain livescope moves it here.
 }
