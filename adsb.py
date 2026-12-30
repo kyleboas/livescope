@@ -1,7 +1,7 @@
 """Real-world traffic for livescope: public ADS-B aggregators (readsb JSON, at most 250 nm around a
-point; adsb.lol, then adsb.fi), cached per area so everyone looking at the same place shares one
+point, from FlyItalyADSB, else adsb.lol), cached per area so everyone looking at the same place shares one
 upstream request; OpenSky's worldwide snapshot with ocean estimates (along the day's North Atlantic Tracks
-where they fit); and adsbdb.com callsign routes.
+where they fit); callsign routes (Virtual Radar Server's standing data, else adsbdb.com); and adsbdb.com aircraft owners.
 (ATIS and METARs come from scope.weather.)
 """
 import calendar
@@ -20,17 +20,15 @@ import urllib.request
 from scope.aircraft import Lookup
 from scope.core import R_NM, gc_brg, gc_dest, gc_nm
 
-SOURCES = (("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"),
-           ("adsb.fi", "https://opendata.adsb.fi/api/v2/lat/{lat}/lon/{lon}/dist/{nm}"))
 MAX_NM = 250
-FRESH_S = 2.0          # an area's traffic is refetched at most this often
+FRESH_S = 5.0          # an area's traffic is refetched at most this often
 GAP_S = 0.4            # and upstream requests are spaced at least this far apart overall
 STALE_S = 30.0         # an area asked within this long is answered at once from its last answer while it's refetched
 WAIT_S = 6.0           # the longest an ask waits for a fetch (about one feed's timeout): then it gets what there is
 EMERG = ("7500", "7600", "7700")
-HEX_URLS = (("adsb.lol", "https://api.adsb.lol/v2/hex/{}"), ("adsb.fi", "https://opendata.adsb.fi/api/v2/hex/{}"))
+OWNER_URL = "https://api.adsbdb.com/v0/aircraft/{}"
 HEX_RE = re.compile(r"~?[0-9a-f]{6}")
-DB_KEYS = ("desc", "ownOp", "year")      # from the feed's aircraft database: adsb.fi sends them, adsb.lol doesn't
+DB_KEYS = ("desc", "ownOp", "year")      # the aircraft card's database fields: a feed record may carry them, else adsbdb.com
 
 
 def credential(name):
@@ -44,6 +42,73 @@ def credential(name):
         except OSError:
             pass
     return os.environ.get(name.upper().replace("-", "_"), "").strip()
+
+
+class Feed:
+    """One ADS-B aggregator and its request budget: at most `per_min` requests in any minute, of which refetches of
+    areas already on screen may use `refetch` (the rest is kept for new areas and aircraft cards). Refetches slow down
+    while the month's use runs ahead of its quota (FlyItalyADSB says both in each answer's X-FIA- headers), and a feed
+    that answers 429 is left alone until its Retry-After."""
+
+    def __init__(self, name, area, hexurl, per_min, refetch, headers=None):
+        self.name, self.area, self.hexurl = name, area, hexurl
+        self.per_min, self.refetch = per_min, refetch
+        self.headers = {"User-Agent": "livescope/1", **(headers or {})}
+        self.lock = threading.Lock()
+        self.sent = []             # monotonic times of the last minute's requests
+        self.until = -1e9          # paused until (monotonic)
+        self.ahead = False         # this month's use is ahead of its quota
+
+    def take(self, refetch=False):
+        """book one request; False when the feed is paused or its budget is spent for now"""
+        with self.lock:
+            now = time.monotonic()
+            self.sent = [t for t in self.sent if now - t < 60]
+            most = (self.refetch // 4 if self.ahead else self.refetch) if refetch else self.per_min
+            if now < self.until or len(self.sent) >= most:
+                return False
+            self.sent.append(now)
+            return True
+
+    def month(self, headers):
+        try:
+            used, quota = int(headers["X-FIA-Used-Month"]), int(headers["X-FIA-Quota-Month"])
+        except (KeyError, TypeError, ValueError):
+            return
+        d = time.gmtime()
+        gone = (d.tm_mday - 1 + d.tm_hour / 24) / calendar.monthrange(d.tm_year, d.tm_mon)[1]
+        self.ahead = used > quota * min(0.98, gone + 0.1)          # a tenth of the month's quota in hand
+
+    def ask(self, url, timeout=5):
+        """(records, feed time) from one of this feed's URLs"""
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=self.headers), timeout=timeout) as r:
+                self.month(r.headers)
+                d = json.load(r)
+        except urllib.error.HTTPError as e:
+            pause = 0
+            if e.code == 429:
+                retry = (e.headers.get("Retry-After") or e.headers.get("X-RateLimit-Reset") or "").strip()
+                pause = min(86400, max(5, int(retry))) if retry.isdigit() else 60
+            elif e.code in (401, 403):                             # a bad key, or refused: try again in 10 minutes
+                pause = 600
+            if pause:
+                self.until = time.monotonic() + pause
+                print(f"livescope: {self.name} answered HTTP {e.code}, left alone for {pause} s", file=sys.stderr, flush=True)
+            raise
+        now = d.get("now") or time.time()
+        return d.get("ac") or d.get("aircraft") or [], now / 1000 if now > 1e11 else now      # ms or s
+
+
+def feeds():
+    """the feeds in the order they're asked: FlyItalyADSB when there's a key for it (30 requests a minute and 300,000 a
+    month on its free plan), then adsb.lol (500 a day without a key)"""
+    key, out = credential("flyitalyadsb-key"), []
+    if key:
+        base = "https://api.flyitalyadsb.com/api/aircraft/v2"
+        out.append(Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/{}", 28, 22, {"X-Api-Key": key}))
+    out.append(Feed("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}", "https://api.adsb.lol/v2/hex/{}", 30, 30))
+    return out
 
 
 AREAS = ((15, 0.05), (30, 0.1), (60, 0.2), (90, 0.25), (120, 0.4), (180, 0.5), (MAX_NM, 1.0))   # radius nm, grid step °
@@ -80,26 +145,45 @@ def convert(a, now, lat0, lon0):
 
 
 class Traffic:
-    def __init__(self):
+    def __init__(self, routes=None):
+        self.routes = routes       # told where aircraft are, to pick each one's leg
+        self.feeds = feeds()
         self.lock = threading.Lock()
         self.cache = {}            # key -> (monotonic time, state)
         self.inflight = {}         # key -> Event, set when that area's fetch is done
         self.last = -1e9
         self.raw = {}              # hex -> (feed time, feed name, the feed's whole record): for one aircraft's card
-        self.db = {}               # hex -> (time, {desc, ownOp, year}) looked up on adsb.fi
+        self.db = {}               # hex -> (time, {desc, ownOp, year}) looked up on adsbdb.com
         self.db_lock, self.db_last = threading.Lock(), -1e9
         self.lookup = Lookup()
 
     def fetch(self, lat, lon, nm):
-        for name, url in SOURCES:
-            try:
-                req = urllib.request.Request(url.format(lat=lat, lon=lon, nm=nm), headers={"User-Agent": "livescope/1"})
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    d = json.load(r)
-                now = d.get("now") or time.time()
-                return name, d.get("ac") or d.get("aircraft") or [], now / 1000 if now > 1e11 else now   # ms (adsb.lol) or s (adsb.fi)
-            except Exception:  # noqa: BLE001 - try the next source
+        for f in self.feeds:
+            if not f.take():
                 continue
+            try:
+                return f.name, *f.ask(f.area.format(lat=lat, lon=lon, nm=nm))
+            except Exception:  # noqa: BLE001 - try the next feed
+                continue
+        return None, None, None
+
+    def refetch(self, lat, lon, nm):
+        """fetch() for an area answered lately. While the first feed is only pacing itself, the area keeps its last
+        answer (("", None, None)): the backup's small daily budget is for when the first one is down"""
+        f = self.feeds[0]
+        if time.monotonic() < f.until:
+            return self.fetch(lat, lon, nm)
+        if not f.take(refetch=True):
+            return "", None, None
+        try:
+            return f.name, *f.ask(f.area.format(lat=lat, lon=lon, nm=nm))
+        except Exception:  # noqa: BLE001 - try the others
+            for f in self.feeds[1:]:
+                if f.take():
+                    try:
+                        return f.name, *f.ask(f.area.format(lat=lat, lon=lon, nm=nm))
+                    except Exception:  # noqa: BLE001
+                        continue
         return None, None, None
 
     def get(self, lat, lon, nm):
@@ -119,18 +203,20 @@ class Traffic:
                     return hit[1]
                 self.last = time.monotonic() + max(0.0, wait)    # this area's upstream slot
                 busy = self.inflight[key] = threading.Event()
-                threading.Thread(target=self.refresh, args=(key, max(0.0, wait), busy), daemon=True).start()
+                threading.Thread(target=self.refresh, args=(key, max(0.0, wait), busy, age < STALE_S), daemon=True).start()
             if age < STALE_S:
                 return hit[1]
         busy.wait(WAIT_S)                                        # new (or stale): wait for the fetch, a while
         hit = self.cache.get(key)
         return hit[1] if hit else {"ok": False, "aircraft": [], "t": time.time(), "src": None}
 
-    def refresh(self, key, wait, busy):
+    def refresh(self, key, wait, busy, again=False):
         """fetch an area into the cache (its booked slot first), in the background: whoever asked doesn't wait on it"""
         try:
             time.sleep(wait)
-            src, acs, now = self.fetch(*key)
+            src, acs, now = (self.refetch if again else self.fetch)(*key)
+            if src == "":                                        # no budget for it just now: a later ask refetches it
+                return
             if acs is None:
                 with self.lock:
                     hit = self.cache.get(key)
@@ -140,6 +226,8 @@ class Traffic:
                 for o in (convert(a, now, key[0], key[1]) for a in acs):
                     if o and (o["id"] not in seen or o["ts"] > seen[o["id"]]["ts"]):
                         seen[o["id"]] = o
+                if self.routes:
+                    self.routes.note((o["cs"], o["lat"], o["lon"], o["hdg"], o["alt"], o["vs"]) for o in seen.values() if o["air"])
                 st = {"ok": True, "t": now, "src": src, "center": [key[0], key[1]], "nm": key[2], "aircraft": list(seen.values())}
             with self.lock:
                 if acs is not None:
@@ -175,26 +263,28 @@ class Traffic:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
 
-    def by_hex(self, hx, sources=HEX_URLS):
+    def by_hex(self, hx):
         """(feed time, feed name, record) for one aircraft straight from a feed, or None"""
-        for name, url in sources:
+        for f in self.feeds:
+            if not f.take():
+                continue
             try:
-                d = self.get_json(url.format(urllib.parse.quote(hx)))
+                acs, now = f.ask(f.hexurl.format(urllib.parse.quote(hx)))
             except Exception:  # noqa: BLE001 - try the next feed
                 continue
-            now = d.get("now") or time.time()
-            now = now / 1000 if now > 1e11 else now
-            for a in d.get("ac") or d.get("aircraft") or []:
+            for a in acs:
                 if (a.get("hex") or "").lower() == hx:
-                    return now - (a.get("seen") or 0), name, a
+                    return now - (a.get("seen") or 0), f.name, a
             return None
         return None
 
     def owner(self, hx, rec):
-        """desc, ownOp and year from the feed's aircraft database (adsb.fi's, a second at most between lookups),
+        """desc and ownOp from adsbdb.com's aircraft database (a second at most between lookups),
         looked up in the background so the card doesn't wait for it: it fills in on the page's next ask"""
         if all(rec.get(k) for k in DB_KEYS[1:]):
             return {k: rec[k] for k in DB_KEYS if rec.get(k)}
+        if hx.startswith("~"):                           # no ICAO address: nothing to look up
+            return {}
         hit = self.db.get(hx)
         if hit and (hit[1] is None or time.time() - hit[0] < (86400 if hit[1] else 600)):
             return hit[1] or {}
@@ -204,8 +294,11 @@ class Traffic:
             with self.db_lock:
                 time.sleep(max(0.0, self.db_last + 1.1 - time.monotonic()))
                 self.db_last = time.monotonic()
-                got = self.by_hex(hx, HEX_URLS[1:])
-            self.db[hx] = (time.time(), {k: got[2][k] for k in DB_KEYS if got and got[2].get(k)})
+                try:
+                    got = self.get_json(OWNER_URL.format(urllib.parse.quote(hx)))
+                except Exception:  # noqa: BLE001 - unknown (404) or no answer: asked again in 10 minutes
+                    got = {}
+            self.db[hx] = (time.time(), adsbdb_owner(got))
         threading.Thread(target=ask, daemon=True).start()
         return {}
 
@@ -227,6 +320,15 @@ class Traffic:
         return {"ok": True, "hex": hx, "t": round(t, 1), "src": src, "ac": ac, "db": self.owner(hx, a),
                 "country": c, "typeinfo": self.lookup.type(a.get("t"))}
 
+
+
+def adsbdb_owner(d):
+    """{desc, ownOp} from an adsbdb.com /v0/aircraft answer"""
+    a = (d.get("response") or {}).get("aircraft") if isinstance(d.get("response"), dict) else None
+    if not a:
+        return {}
+    desc = " ".join(x for x in (a.get("manufacturer"), a.get("type")) if x)
+    return {k: v for k, v in (("desc", desc), ("ownOp", a.get("registered_owner") or "")) if v}
 
 
 class World:
@@ -561,21 +663,76 @@ class NatTracks:
 AIRLINE_CS = re.compile(r"[A-Z]{3}\d[A-Z0-9]{0,4}$")    # an airline's ICAO callsign (adsbdb has no routes for the rest)
 
 
+def leg_fit(leg, p):
+    """how far out of its way an aircraft at p (lat, lon, track, alt ft, vs) would be flying this leg [orig, olat, olon, dest,
+    dlat, dlon]: 1 is right on it; None when it can't be on it: off to one side, flying away from its destination, too high to
+    be landing there or to have just left, descending where it left or climbing where it lands (the page's tests, and more)"""
+    if None in (leg[1], leg[2], leg[4], leg[5]):
+        return None
+    lat, lon, trk, alt, vs = p
+    do, dd, tot = gc_nm(lat, lon, leg[1], leg[2]), gc_nm(lat, lon, leg[4], leg[5]), gc_nm(leg[1], leg[2], leg[4], leg[5])
+    if do + dd > tot * 1.3 + 80:
+        return None
+    if alt > 9000 + 400 * dd or alt > 9000 + 700 * do:
+        return None
+    if tot > 150 and (do < dd and do < 120 and vs < -500 or dd < do and dd < 120 and vs > 500):
+        return None
+    if dd > 40 and do > 40 and abs((gc_brg(lat, lon, leg[4], leg[5]) - trk + 540) % 360 - 180) > 100:
+        return None
+    return (do + dd + 20) / (tot + 20)
+
+
 class Routes:
-    """Routes by callsign: the scheduled route from adsbdb.com (crowd-sourced, so
-    sometimes out of date: the page only believes one when the aircraft's position and climb/descent fit it),
-    looked up in the background, a few a second, and kept for 6 hours (unknown callsigns for 1)."""
+    """Routes by callsign: the scheduled route from Virtual Radar Server's standing data (updated daily, as adsb.lol serves
+    it), else from adsbdb.com. A callsign often flies several legs a day (A-B-C, A-B-A), so every leg is kept, and the one given
+    is the one that fits where the aircraft is (see note()); None when none does, so a wrong route isn't passed on.
+    Looked up in the background, a few a second, and kept for 6 hours (unknown callsigns for 1)."""
+    VRS_URL = "https://vrs-standing-data.adsb.lol/routes/{}/{}.json"
     URL = "https://api.adsbdb.com/v0/callsign/{}"
     TTL, TTL_NONE, PER_S = 6 * 3600, 3600, 4
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.cache = {}            # callsign -> (time, [orig, olat, olon, dest, dlat, dlon] or None)
+        self.cache = {}            # callsign -> (time, [leg, ...] or None); a leg: [orig, olat, olon, dest, dlat, dlon]
+        self.at = {}               # callsign -> (time, (lat, lon, track, alt ft, vs)): where it was last seen
         self.queue = []
         self.wake = threading.Event()
         threading.Thread(target=self.worker, daemon=True).start()
 
+    def note(self, rows):
+        """where aircraft are now, [(callsign, lat, lon, track, alt ft, vs), ...], for picking the leg each is on"""
+        now = time.time()
+        at = {cs.strip().upper(): (now, tuple(p)) for cs, *p in rows if cs}
+        with self.lock:
+            self.at.update(at)
+            if len(self.at) > 40000:
+                self.at = {k: v for k, v in self.at.items() if now - v[0] < 3600}
+
+    def leg(self, cs, legs):
+        """the leg an aircraft is on, or None when it's on none of them; its first when it hasn't been seen lately"""
+        hit = self.at.get(cs)
+        if not legs or not hit or time.time() - hit[0] > 6 * 3600:
+            return legs[0] if legs else None
+        fits = [(f, i) for i, f in enumerate(leg_fit(x, hit[1]) for x in legs) if f is not None]
+        return legs[min(fits)[1]] if fits else None
+
     def lookup(self, cs):
+        """a callsign's legs, None when it has no known route, "retry" on network trouble"""
+        req = urllib.request.Request(self.VRS_URL.format(cs[:2], cs), headers={"User-Agent": "livescope/1"})
+        try:
+            with urllib.request.urlopen(req, timeout=6) as r:
+                aps = [[a.get("icao"), a.get("lat"), a.get("lon")] for a in json.load(r).get("_airports") or []]
+            legs = [a + b for a, b in zip(aps, aps[1:]) if a[0] and b[0] and a[0] != b[0]]
+            if legs:
+                return legs
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                return "retry"
+        except Exception:  # noqa: BLE001 - network trouble: try again later
+            return "retry"
+        return self.lookup_adsbdb(cs)
+
+    def lookup_adsbdb(self, cs):
         req = urllib.request.Request(self.URL.format(cs), headers={"User-Agent": "livescope/1"})
         try:
             with urllib.request.urlopen(req, timeout=6) as r:
@@ -589,7 +746,7 @@ class Routes:
         o, d = fr.get("origin") or {}, fr.get("destination") or {}
         if not o.get("icao_code") or not d.get("icao_code"):
             return None
-        return [o["icao_code"], o.get("latitude"), o.get("longitude"), d["icao_code"], d.get("latitude"), d.get("longitude")]
+        return [[o["icao_code"], o.get("latitude"), o.get("longitude"), d["icao_code"], d.get("latitude"), d.get("longitude")]]
 
     def worker(self):
         while True:
@@ -613,6 +770,7 @@ class Routes:
         (r[9], r[10]) when it's known and the aircraft is roughly between the two (the page's fit test), so the airport's
         arrivals list has every flight going there, not only those near it. Unknown ones are looked up in the background
         (after the page's asks), so a fresh start fills in over the first half hour or so."""
+        self.note((r[7], r[1], r[2], r[3], r[5] * 100, 0) for r in ac if not r[8])
         known = self.get([r[7] for r in ac if not r[8] and AIRLINE_CS.match(r[7])], background=True)
         for r in ac:
             rt = not r[8] and known.get(r[7].upper())
@@ -632,13 +790,16 @@ class Routes:
                     continue
                 hit = self.cache.get(cs)
                 if hit and hit[0] and now - hit[0] < (self.TTL if hit[1] else self.TTL_NONE):
-                    out[cs] = hit[1]
+                    out[cs] = self.leg(cs, hit[1])
                 elif not (hit and hit[0] == 0):          # not already queued
                     self.cache[cs] = (0, None)
                     if background:
                         self.queue.append(cs)
                     else:
                         self.queue.insert(0, cs)
+                elif not background and cs in self.queue:  # queued behind the world's background asks: a page's goes first
+                    self.queue.remove(cs)
+                    self.queue.insert(0, cs)
             if len(self.queue) > 3000:                    # too far behind: drop the background tail
                 for cs in self.queue[3000:]:
                     self.cache.pop(cs, None)

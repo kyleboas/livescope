@@ -1,9 +1,9 @@
-"""livescope's relay: fetches the few upstream URLs Cloudflare's addresses can't (adsb.lol rate-limits them, adsb.fi and
-OpenSky's login refuse them) for livescope's Worker, from this server's address. It is reached only through Workers VPC
+"""livescope's relay: fetches the few upstream URLs Cloudflare's addresses can't (adsb.lol rate-limits them, OpenSky's
+login refuses them) for livescope's Worker, from this server's address. It is reached only through Workers VPC
 (a Cloudflare Tunnel binding: no public hostname), listens on 127.0.0.1 only, and answers nothing without the shared key.
 
 It is not a general proxy: the Worker names the upstream URL in ?u=, and only these exact shapes are fetched:
-  GET  adsb.lol /v2/point/<lat>/<lon>/<nm> and /v2/hex/<hex>; adsb.fi /api/v2/lat/<lat>/lon/<lon>/dist/<nm> and /hex/<hex>
+  GET  adsb.lol /v2/point/<lat>/<lon>/<nm> and /v2/hex/<hex>
   GET  OpenSky /api/states/all (passing on the Worker's bearer token)
   POST OpenSky's token URL (the client-credentials form the Worker sends, up to 2 KB)
 No redirects are followed, nothing is stored or logged (not even the URLs), and no secret is kept but the shared key,
@@ -23,9 +23,7 @@ NUM = r"-?\d{1,3}(?:\.\d{1,6})?"
 HEX = r"~?[0-9a-f]{6}"
 GETS = [re.compile(p) for p in (
     rf"https://api\.adsb\.lol/v2/point/{NUM}/{NUM}/\d{{1,3}}",
-    rf"https://opendata\.adsb\.fi/api/v2/lat/{NUM}/lon/{NUM}/dist/\d{{1,3}}",
     rf"https://api\.adsb\.lol/v2/hex/{HEX}",
-    rf"https://opendata\.adsb\.fi/api/v2/hex/{HEX}",
     r"https://opensky-network\.org/api/states/all",
 )]
 TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token"

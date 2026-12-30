@@ -1,5 +1,5 @@
-// The few upstream requests Cloudflare's addresses can't make (adsb.lol rate-limits them, adsb.fi and OpenSky's login
-// refuse them) go through livescope's relay on coding (relay/relay.py), reached over Workers VPC: the RELAY binding,
+// The few upstream requests Cloudflare's addresses can't make (adsb.lol rate-limits them, OpenSky's login
+// refuses them) go through livescope's relay on coding (relay/relay.py), reached over Workers VPC: the RELAY binding,
 // a VPC service on the existing Cloudflare Tunnel, so the relay has no public hostname. Every request carries the
 // shared key (the RELAY_KEY secret). Without the binding (wrangler dev on a laptop) they go straight out.
 export interface RelayEnv {

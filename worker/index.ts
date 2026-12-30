@@ -1,7 +1,7 @@
 // livescope on Cloudflare Workers: scope's worker with livescope's providers. Workers Builds deploys it on a push to
 // main: `bash worker/build.sh` (scope beside this repo, its tools/build_site.py writing dist/), then `npx wrangler deploy`.
 //
-// - ADS-B areas (adsb.lol, then adsb.fi) and aircraft cards: adsb.ts, each area's answer shared 2 s per Cloudflare location
+// - ADS-B areas (adsb.lol) and aircraft cards: adsb.ts, each area's answer shared 2 s per Cloudflare location
 // - the OpenSky world with its ocean estimates, and adsbdb routes: one Durable Object (world.ts), one budget for everyone
 // - ACARS (airframes.io), LiveATC feeds, weather layers, ATIS and METARs
 //

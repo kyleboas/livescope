@@ -13,7 +13,7 @@ SITE = {
     "port": 8799,
     "about": "real ADS-B traffic anywhere, on a STARS-style scope that zooms out to the globe",
     # links shown in the page: the feed by name, and an aircraft's page by its ICAO hex
-    "src_links": {"adsb.lol": "https://adsb.lol", "adsb.fi": "https://adsb.fi"},
+    "src_links": {"Flight data: FlyItalyADSB (flyitalyadsb.com), CC BY-SA 4.0": "https://flyitalyadsb.com", "adsb.lol": "https://adsb.lol"},
     "hex_link": ["https://adsb.lol/?icao={hex}", "{HEX} on adsb.lol"],
     "world_link": ["https://opensky-network.org", "OpenSky"],
     # live audio in the airport card: ICAO -> [[label, stream URL], ...], any MP3/AAC/Ogg stream the browser can
@@ -31,7 +31,7 @@ SITE = {
 def providers():
     """The site's data: traffic is required; world, routes and atis are optional (left out = feature off)."""
     routes = adsb.Routes()
-    traffic, world = adsb.Traffic(), adsb.World(routes)
+    traffic, world = adsb.Traffic(routes), adsb.World(routes)
     wx, ac, la, atis = hazards.Hazards(), acars.Acars(), liveatc.LiveAtc(), Atis()
     return {"traffic": traffic, "world": world, "routes": routes, "atis": atis,
             "max_nm": adsb.MAX_NM, "features": ["aircraft", "acars", "wx", "listen", "liveatc"],

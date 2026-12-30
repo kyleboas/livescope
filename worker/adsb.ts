@@ -1,18 +1,16 @@
-// adsb.py's Traffic in TypeScript: the public ADS-B aggregators (readsb JSON, at most 250 nm around a point; adsb.lol,
-// then adsb.fi) for an area of the scope's grid, and one aircraft's whole record for its card. An area's answer is
+// adsb.py's Traffic in TypeScript: a public ADS-B aggregator (readsb JSON, at most 250 nm around a point; adsb.lol)
+// for an area of the scope's grid, and one aircraft's whole record for its card. An area's answer is
 // shared from each Cloudflare location's cache for 2 s (scope's `edge`), so everyone looking at the same place there
 // shares one upstream request; each isolate keeps the feeds' records it has seen, for the aircraft card.
 import { type Ctx, gcNm, Lookup, pyRound } from "../../scope/worker/src";
 import { type RelayEnv, upstream } from "./relay";
 
 export const MAX_NM = 250;
-const SOURCES: [string, string][] = [
-  ["adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"],
-  ["adsb.fi", "https://opendata.adsb.fi/api/v2/lat/{lat}/lon/{lon}/dist/{nm}"],
-];
-const HEX_URLS: [string, string][] = [["adsb.lol", "https://api.adsb.lol/v2/hex/{}"], ["adsb.fi", "https://opendata.adsb.fi/api/v2/hex/{}"]];
+const SOURCES: [string, string][] = [["adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"]];
+const HEX_URLS: [string, string][] = [["adsb.lol", "https://api.adsb.lol/v2/hex/{}"]];
+const OWNER_URL = "https://api.adsbdb.com/v0/aircraft/";
 export const HEX_RE = /^~?[0-9a-f]{6}$/;
-const DB_KEYS = ["desc", "ownOp", "year"];     // from the feed's aircraft database: adsb.fi sends them, adsb.lol doesn't
+const DB_KEYS = ["desc", "ownOp", "year"];     // the aircraft card's database fields: a feed record may carry them, else adsbdb.com
 const EMERG = ["7500", "7600", "7700"];
 const AREAS: [number, number][] = [[15, 0.05], [30, 0.1], [60, 0.2], [90, 0.25], [120, 0.4], [180, 0.5], [MAX_NM, 1.0]];
 const UA = { "User-Agent": "livescope/1 (livescope.kyleboas.com)" };
@@ -58,13 +56,13 @@ async function getJson(env: RelayEnv | undefined, url: string, ms = 5000): Promi
   return r.json();
 }
 
-const feedTime = (d: any) => { const t = d.now || now(); return t > 1e11 ? t / 1000 : t; };   // ms (adsb.lol) or s (adsb.fi)
+const feedTime = (d: any) => { const t = d.now || now(); return t > 1e11 ? t / 1000 : t; };   // ms (adsb.lol) or s
 
 export class Traffic {
   private last = new Map<string, Raw>();      // area -> its last good answer, for when the feeds fail
   private raw = new Map<string, Hit>();       // hex -> the feed's latest record, for one aircraft's card
   private db = new Map<string, [number, Raw | null]>();   // hex -> {desc, ownOp, year} (null: being asked)
-  private dbNext = Promise.resolve();          // adsb.fi lookups, one at a time, 1.1 s apart
+  private dbNext = Promise.resolve();          // adsbdb.com lookups, one at a time, 1.1 s apart
   private dbLast = 0;
   private lookup?: Lookup;
 
@@ -119,10 +117,11 @@ export class Traffic {
     return null;
   }
 
-  /** desc, ownOp and year from adsb.fi's aircraft database, looked up after answering (a second at most between
+  /** desc and ownOp from adsbdb.com's aircraft database, looked up after answering (a second at most between
    *  lookups), so the card doesn't wait for it: it fills in on the page's next ask. Kept a day in this location's cache. */
   private async owner(c: Ctx, hx: string, rec: Raw): Promise<Raw> {
     if (DB_KEYS.slice(1).every(k => rec[k])) return pick(rec);
+    if (hx.startsWith("~")) return {};             // no ICAO address: nothing to look up
     const hit = this.db.get(hx);
     if (hit && (hit[1] === null || now() - hit[0] < (Object.keys(hit[1]).length ? 86400 : 600))) return hit[1] || {};
     const key = new Request("https://cache.livescope/owner/" + hx);
@@ -132,8 +131,7 @@ export class Traffic {
     const ask = this.dbNext.then(async () => {
       await new Promise(r => setTimeout(r, Math.max(0, this.dbLast + 1100 - Date.now())));
       this.dbLast = Date.now();
-      const got = await this.byHex(hx, HEX_URLS.slice(1));
-      const d = got ? pick(got[2]) : {};
+      const d = await getJson(undefined, OWNER_URL + encodeURIComponent(hx)).then(adsbdbOwner, () => ({}));   // 404: unknown
       this.db.set(hx, [now(), d]);
       await caches.default.put(key, new Response(JSON.stringify(d), { headers: { "cache-control": `max-age=${Object.keys(d).length ? 86400 : 600}` } }));
     }).catch(() => { this.db.delete(hx); });
@@ -161,6 +159,16 @@ export class Traffic {
     ]);
     return { ok: true, hex: hx, t: pyRound(t, 1), src, ac, db, country, typeinfo };
   }
+}
+
+/** {desc, ownOp} from an adsbdb.com /v0/aircraft answer */
+function adsbdbOwner(d: any): Raw {
+  const a = d?.response?.aircraft;
+  if (!a || typeof a !== "object") return {};
+  const o: Raw = {}, desc = [a.manufacturer, a.type].filter(Boolean).join(" ");
+  if (desc) o.desc = desc;
+  if (a.registered_owner) o.ownOp = a.registered_owner;
+  return o;
 }
 
 function pick(a: Raw): Raw {

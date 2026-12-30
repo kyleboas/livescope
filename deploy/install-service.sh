@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Install livescope as a system service that gets its OpenSky API client from agent-secrets.
+# Install livescope as a system service that gets its FlyItalyADSB key and OpenSky API client from agent-secrets.
 #
+#   sudo secret livescope flyitalyadsb-key
 #   sudo secret livescope opensky-client-id
 #   sudo secret livescope opensky-client-secret
 #   sudo bash deploy/install-service.sh       # run again after adding or changing the secrets
@@ -25,14 +26,15 @@ SECRETS=/etc/agent-secrets/projects/livescope
 UNIT=/etc/systemd/system/livescope.service
 
 creds=""
-for name in opensky-client-id opensky-client-secret; do
+for name in flyitalyadsb-key opensky-client-id opensky-client-secret; do
   f="$SECRETS/$name.secret"
   if [[ -f "$f" ]]; then
     creds+="LoadCredential=$name:$f"$'\n'
     echo "using $f"
   fi
 done
-[[ -n "$creds" ]] || echo "note: no OpenSky client in $SECRETS; the globe updates every 15 min instead of 90 s" >&2
+[[ -f "$SECRETS/flyitalyadsb-key.secret" ]] || echo "note: no FlyItalyADSB key in $SECRETS; traffic comes from adsb.lol alone (500 requests a day)" >&2
+[[ "$creds" == *opensky-client-id* ]] || echo "note: no OpenSky client in $SECRETS; the globe updates every 15 min instead of 90 s" >&2
 
 cat > "$UNIT" <<UNIT
 [Unit]
