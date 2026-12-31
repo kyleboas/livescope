@@ -1,25 +1,29 @@
 // livescope on Cloudflare Workers: scope's worker with livescope's providers. Workers Builds deploys it on a push to
 // main: `bash worker/build.sh` (scope beside this repo, its tools/build_site.py writing dist/), then `npx wrangler deploy`.
 //
-// - ADS-B areas (adsb.lol) and aircraft cards: adsb.ts, each area's answer shared 2 s per Cloudflare location
+// - ADS-B areas (FlyItalyADSB, else adsb.lol) and aircraft cards: adsb.ts, the feeds and their budgets in one Durable
+//   Object (feeds.ts), each area's answer also shared 2 s per Cloudflare location
 // - the OpenSky world with its ocean estimates, and adsbdb routes: one Durable Object (world.ts), one budget for everyone
 // - ACARS (airframes.io), LiveATC feeds, weather layers, ATIS and METARs
 //
 // Secrets (dashboard, Worker -> Settings -> Variables and Secrets): OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET, for a
-// world snapshot every 90 s instead of 15 min; RELAY_KEY, the relay's shared key (relay.ts).
+// world snapshot every 90 s instead of 15 min; FLYITALYADSB_KEY, for the traffic; RELAY_KEY, the relay's shared key (relay.ts).
 import { atis, hazards, scope, type Env } from "../../scope/worker/src";
 import { Acars } from "./acars";
 import { MAX_NM, Traffic } from "./adsb";
 import { LiveAtc } from "./liveatc";
-import type { RelayEnv } from "./relay";
+import type { LiveFeeds } from "./feeds";
 import type { LiveWorld } from "./world";
 
+export { LiveFeeds } from "./feeds";
 export { LiveWorld } from "./world";
 
 const world = (env: Env) => (env.LIVE_WORLD as DurableObjectNamespace<LiveWorld>).getByName("world");
 
+const feeds = (env: Env) => (env.LIVE_FEEDS as DurableObjectNamespace).getByName("feeds") as unknown as Pick<LiveFeeds, "area" | "record">;
+
 export default scope(env => {
-  const traffic = new Traffic(env as RelayEnv), acars = new Acars(), liveatc = new LiveAtc();
+  const traffic = new Traffic(() => feeds(env)), acars = new Acars(), liveatc = new LiveAtc();
   return {
     maxNm: MAX_NM,
     features: ["aircraft", "acars", "wx", "listen", "liveatc"],
