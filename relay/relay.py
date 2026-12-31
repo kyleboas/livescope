@@ -29,7 +29,8 @@ GETS = [re.compile(p) for p in (
 TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token"
 BEARER = re.compile(r"Bearer [A-Za-z0-9._~+/=-]{1,4000}")
 MAX_BODY = 64 << 20
-PASS = ("Content-Type", "Content-Encoding", "X-Rate-Limit-Retry-After-Seconds", "Retry-After")
+PASS = ("Content-Type", "Content-Encoding", "X-Rate-Limit-Retry-After-Seconds", "Retry-After",
+        "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")
 SLOTS = threading.BoundedSemaphore(16)
 
 

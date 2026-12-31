@@ -106,9 +106,9 @@ push to GitHub deploys.
 ## Cloudflare Workers
 
 livescope also runs as a Cloudflare Worker (`worker/`, `wrangler.jsonc`): scope's Worker with livescope's providers in
-TypeScript, giving the same answers as the Python. The ADS-B feeds run in one Durable Object
-(`worker/feeds.ts`, `LiveFeeds`), so there is one request budget for everyone, with FlyItalyADSB's key in the Worker's
-secret `FLYITALYADSB_KEY`; each area's answer is also shared at every Cloudflare location for 2 s. The OpenSky world with its ocean estimates, and adsbdb routes, run in one
+TypeScript, giving the same answers as the Python. The ADS-B feed runs in one Durable Object
+(`worker/feeds.ts`, `LiveFeeds`) and is adsb.lol alone, so everyone shares one fetch of a place and one daily allowance
+(500 requests, or a key's own with the Worker secret `ADSBLOL_KEY`); refetches slow down from every 5 s as it runs down. The OpenSky world with its ocean estimates, and adsbdb routes, run in one
 Durable Object (`worker/world.ts`, `LiveWorld`), so there is one snapshot and one budget for everyone; it keeps the
 last snapshot and the estimated aircraft in its storage, so it starts with the world to show. ACARS and LiveATC are
 `worker/acars.ts` and `worker/liveatc.ts`. adsb.lol rate-limits Cloudflare's shared addresses, and OpenSky's login refuses them, so

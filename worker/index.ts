@@ -1,13 +1,13 @@
 // livescope on Cloudflare Workers: scope's worker with livescope's providers. Workers Builds deploys it on a push to
 // main: `bash worker/build.sh` (scope beside this repo, its tools/build_site.py writing dist/), then `npx wrangler deploy`.
 //
-// - ADS-B areas (FlyItalyADSB, else adsb.lol) and aircraft cards: adsb.ts, the feeds and their budgets in one Durable
+// - ADS-B areas (adsb.lol) and aircraft cards: adsb.ts, the feed and its daily allowance in one Durable
 //   Object (feeds.ts), each area's answer also shared 2 s per Cloudflare location
 // - the OpenSky world with its ocean estimates, and adsbdb routes: one Durable Object (world.ts), one budget for everyone
 // - ACARS (airframes.io), LiveATC feeds, weather layers, ATIS and METARs
 //
 // Secrets (dashboard, Worker -> Settings -> Variables and Secrets): OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET, for a
-// world snapshot every 90 s instead of 15 min; FLYITALYADSB_KEY, for the traffic; RELAY_KEY, the relay's shared key (relay.ts).
+// world snapshot every 90 s instead of 15 min; ADSBLOL_KEY (optional), for a larger daily allowance; RELAY_KEY, the relay's shared key (relay.ts).
 import { atis, hazards, scope, type Env } from "../../scope/worker/src";
 import { Acars } from "./acars";
 import { MAX_NM, Traffic } from "./adsb";

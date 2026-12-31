@@ -1,6 +1,6 @@
-// adsb.py's area grid and record conversion in TypeScript, and one aircraft's card. The feeds themselves, their budgets
-// and each area's last answer are in one Durable Object (feeds.ts); an area's answer is also shared from each Cloudflare
-// location's cache for 2 s (scope's `edge`).
+// adsb.py's area grid and record conversion in TypeScript, and one aircraft's card. The feed itself, its daily
+// allowance and the last fetch of each place are in one Durable Object (feeds.ts); an area's answer is also shared from
+// each Cloudflare location's cache for 2 s (scope's `edge`).
 import { type Ctx, gcNm, Lookup, pyRound } from "../../scope/worker/src";
 import type { LiveFeeds } from "./feeds";
 
