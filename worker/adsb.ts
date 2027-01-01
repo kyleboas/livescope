@@ -25,6 +25,13 @@ export function areaKey(lat: number, lon: number, nm: number): [number, number, 
   return [pyRound(la, 3), pyRound(lo, 3), n];
 }
 
+/** the direction to draw an aircraft in, or null when the feed gives none: its track, but stopped (2 kt or less, where
+ *  the page doesn't move it on either) its heading. Many parked aircraft send neither */
+function pointing(a: Raw): number | null {
+  const trk = a.track ?? null, head = a.true_heading ?? null;
+  return head !== null && (trk === null || pyRound(a.gs || 0) <= 2) ? head : trk;
+}
+
 export function convert(a: Raw, t: number, lat0: number, lon0: number): Raw | null {
   const lat = a.lat, lon = a.lon;
   if (lat == null || lon == null || (a.seen_pos || 0) > 60) return null;
@@ -36,11 +43,11 @@ export function convert(a: Raw, t: number, lat0: number, lon0: number): Raw | nu
   const emer = EMERG.includes(sq) ? sq : em !== "none" ? String(em).toUpperCase() : "";
   const hex = String(a.hex || "").toLowerCase();
   const cs = String(a.flight || "").trim() || a.r || hex.toUpperCase();
-  const hdg = (has(a, "track") ? a.track : has(a, "true_heading") ? a.true_heading : 0) || 0;
+  const hdg = pointing(a);
   const vs = (has(a, "baro_rate") ? a.baro_rate : has(a, "geom_rate") ? a.geom_rate : 0) || 0;
   return {
     id: hex || cs, cs, hex, lat: pyRound(lat, 5), lon: pyRound(lon, 5), alt: Math.trunc(alt),
-    gs: pyRound(a.gs || 0), hdg: pyRound(hdg, 1), vs: Math.trunc(vs), type: a.t || "", reg: a.r || "",
+    gs: pyRound(a.gs || 0), hdg: pyRound(hdg ?? 0, 1), ...(hdg == null ? { nohdg: 1 } : {}), vs: Math.trunc(vs), type: a.t || "", reg: a.r || "",
     sq, air: !ground, ground, emer, cat: a.category || "",
     ts: pyRound(t - (a.seen_pos || 0), 2), dist: pyRound(gcNm(lat0, lon0, lat, lon), 1),
   };
