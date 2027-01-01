@@ -2,7 +2,7 @@
 // this repo, its tools/build_site.py writing dist/), then `npx wrangler deploy`.
 //
 // Secrets (set in the dashboard, Worker -> Settings -> Variables and Secrets, never in this file): OPENSKY_CLIENT_ID and
-// OPENSKY_CLIENT_SECRET (a free OpenSky API client: the world every 90 s instead of every 15 min), and RELAY_KEY (the
+// OPENSKY_CLIENT_SECRET (a free OpenSky API client: the world every 90 s instead of every 15 min), FLYITALYADSB_KEY (the traffic; without it only adsb.lol, 500 requests a day), and RELAY_KEY (the
 // relay's shared key, worker/relay.ts; without it the feeds are asked straight from Cloudflare).
 {
   "name": "livescope",
@@ -15,8 +15,9 @@
     "run_worker_first": ["/api/*", "/_data/*"]
   },
   // the OpenSky world, its ocean estimates and adsbdb routes: one object, so one snapshot and one budget for everyone
-  "durable_objects": { "bindings": [{ "name": "LIVE_WORLD", "class_name": "LiveWorld" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveWorld"] }],
+  // and the ADS-B feeds: one object, so one allowance and one fetch of a place for everyone
+  "durable_objects": { "bindings": [{ "name": "LIVE_WORLD", "class_name": "LiveWorld" }, { "name": "LIVE_FEEDS", "class_name": "LiveFeeds" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveWorld"] }, { "tag": "v2", "new_sqlite_classes": ["LiveFeeds"] }],
   // livescope's relay on coding (127.0.0.1:8804), through the livescope-relay tunnel (deploy/install-relay.sh)
   "vpc_services": [{ "binding": "RELAY", "service_id": "01a2c855-11d3-7333-9868-82eb7ff1f0ae", "remote": true }],
   "observability": { "enabled": true }
