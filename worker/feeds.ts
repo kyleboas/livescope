@@ -9,8 +9,9 @@ import { DurableObject } from "cloudflare:workers";
 import { gcNm, pyRound } from "../../scope/worker/src";
 import { areaKey, convert, HEX_RE, type Hit, MAX_NM, type Raw } from "./adsb";
 import { type RelayEnv, upstream } from "./relay";
+import type { LiveWorld } from "./world";
 
-export interface FeedEnv extends RelayEnv { FLYITALYADSB_KEY?: string }
+export interface FeedEnv extends RelayEnv { FLYITALYADSB_KEY?: string; LIVE_WORLD?: unknown }
 
 const FRESH_S = 5;          // a place is refetched at most this often
 const GAP_S = 0.4;          // and upstream requests are spaced at least this far apart overall
@@ -23,7 +24,7 @@ const sleep = (s: number) => new Promise<void>(r => setTimeout(r, s * 1000));
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 120);
 
 type Key = [number, number, number];
-type Spot = { key: Key; at: number; asked: number; t: number; src: string | null; acs: Raw[]; ok: boolean; busy?: Promise<void> };
+type Spot = { key: Key; at: number; asked: number; t: number; src: string | null; acs: Raw[]; ok: boolean; busy?: Promise<void>; noted?: number };
 
 /** the place fetched for an area: a 1° grid, wide enough to hold the area wherever it is in its square */
 export function spotKey([lat, lon, nm]: Key): Key {
@@ -210,7 +211,7 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     s.asked = now();
     if (!s.busy && now() - s.at >= (s.ok || !s.at ? this.every() : Math.min(60, this.every())) && this.feeds.some(f => f.up)) {
       const p = s;
-      p.busy = this.fetchSpot(p).finally(() => { p.busy = undefined; });
+      p.busy = this.fetchSpot(p).then(() => this.note(p)).finally(() => { p.busy = undefined; });
       this.ctx.waitUntil(p.busy);
     }
     if (s.busy && !watched) await Promise.race([s.busy, sleep(WAIT_S)]);
@@ -224,6 +225,15 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     s.ok = !!got;
     if (got) [s.src, s.acs, s.t] = got;
     s.at = now();
+  }
+
+  /** tells LiveWorld where a place's aircraft are, every 20 s at most, so it gives each callsign the leg it's on */
+  private note(s: Spot) {
+    if (!this.env.LIVE_WORLD || !s.ok || now() - (s.noted ?? 0) < 20) return;
+    s.noted = now();
+    const rows = s.acs.map(a => convert(a, s.t, s.key[0], s.key[1])).filter(o => o?.air).map(o => [o!.cs, o!.lat, o!.lon, o!.hdg, o!.alt, o!.vs]);
+    const world = (this.env.LIVE_WORLD as DurableObjectNamespace<LiveWorld>).getByName("world") as unknown as { note(rows: unknown[]): Promise<void> };
+    this.ctx.waitUntil(world.note(rows).catch(() => {}));
   }
 
   private cut(s: Spot, key: Key): Raw {

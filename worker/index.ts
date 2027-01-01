@@ -3,7 +3,7 @@
 //
 // - ADS-B areas (FlyItalyADSB, else adsb.lol) and aircraft cards: adsb.ts, the feeds and their allowances in one Durable
 //   Object (feeds.ts), each area's answer also shared 2 s per Cloudflare location
-// - the OpenSky world with its ocean estimates, and adsbdb routes: one Durable Object (world.ts), one budget for everyone
+// - the OpenSky world with its ocean estimates, and the routes: one Durable Object (world.ts), one budget for everyone
 // - ACARS (airframes.io), LiveATC feeds, weather layers, ATIS and METARs
 //
 // Secrets (dashboard, Worker -> Settings -> Variables and Secrets): OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET, for a

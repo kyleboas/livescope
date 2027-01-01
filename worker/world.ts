@@ -1,5 +1,5 @@
 // adsb.py's World, NatTracks and Routes in TypeScript, run in one Durable Object (LiveWorld) so there is one OpenSky
-// snapshot, one set of aircraft estimated over the oceans and one adsbdb budget for everyone, as on a server.
+// snapshot, one set of aircraft estimated over the oceans and one budget of route lookups for everyone, as on a server.
 //
 // World: every aircraft on Earth from OpenSky's /states/all, fetched only while someone is looking: every 90 s with a
 // free OpenSky API client (OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET, Worker secrets), else every 15 min. The last
@@ -19,7 +19,7 @@ const URL_STATES = "https://opensky-network.org/api/states/all";
 const TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token";
 const NAT_URL = "https://nattrak.vatsim.net/api/tracks";
 const NAT_EVERY = 1800, NAT_SLACK = 3600;
-const ROUTE_URL = "https://api.adsbdb.com/v0/callsign/";
+const VRS_URL = "https://vrs-standing-data.adsb.lol/routes/", ROUTE_URL = "https://api.adsbdb.com/v0/callsign/";
 const TTL = 6 * 3600, TTL_NONE = 3600, PER_S = 4;
 const UA = { "User-Agent": "livescope/1 (livescope.kyleboas.com)" };
 const now = () => Date.now() / 1000;
@@ -27,7 +27,9 @@ const mod = (a: number, n: number) => ((a % n) + n) % n;
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 type Pt = [number, number];
-type Route = [string, number | null, number | null, string, number | null, number | null] | null;
+type Leg = [string, number | null, number | null, string, number | null, number | null];
+type Route = Leg | null;
+type Place = [number, number, number, number, number];   // lat, lon, track, alt ft, vs
 type Track = { id: string; pts: Pt[]; way: number | null; fl: [number, number]; from: number | null; to: number | null };
 type Lost = { cs: string; lat: number; lon: number; trk: number; gs: number; alt: number; ts: number; nat?: [string, Pt[]] | null };
 type Row = [string, number, number, number, number, number, number, string, number, string?, string?];   // [9], [10]: origin, destination (ends)
@@ -66,6 +68,25 @@ export function xtAt(lat: number, lon: number, brg: number, plat: number, plon: 
   const xt = Math.asin(Math.max(-1, Math.min(1, Math.sin(d) * Math.sin(a))));
   const at = Math.acos(Math.max(-1, Math.min(1, Math.cos(d) / Math.max(1e-9, Math.cos(xt)))));
   return [xt * R_NM, (Math.cos(a) >= 0 ? at : -at) * R_NM];
+}
+
+/** adsb.py's leg_fit: how far out of its way an aircraft at p would be flying this leg: 1 is right on it; null when it can't be
+ *  on it: off to one side, flying away from its destination, too high to be landing there or to have just left, descending
+ *  where it left or climbing where it lands */
+export function legFit([, olat, olon, , dlat, dlon]: Leg, [lat, lon, trk, alt, vs]: Place): number | null {
+  if (olat == null || olon == null || dlat == null || dlon == null) return null;
+  const from = gcNm(lat, lon, olat, olon), to = gcNm(lat, lon, dlat, dlon), tot = gcNm(olat, olon, dlat, dlon);
+  if (from + to > tot * 1.3 + 80) return null;
+  if (alt > 9000 + 400 * to || alt > 9000 + 700 * from) return null;
+  if (tot > 150 && ((from < to && from < 120 && vs < -500) || (to < from && to < 120 && vs > 500))) return null;
+  if (to > 40 && from > 40 && Math.abs(mod(gcBrg(lat, lon, dlat, dlon) - trk + 540, 360) - 180) > 100) return null;
+  return (from + to + 20) / (tot + 20);
+}
+
+/** the legs of a Virtual Radar Server standing-data route, one per pair of stops */
+export function vrsLegs(d: any): Leg[] {
+  const aps = (Array.isArray(d?._airports) ? d._airports : []).map((a: any) => [a?.icao, a?.lat ?? null, a?.lon ?? null]);
+  return aps.slice(1).map((b: any[], i: number) => [...aps[i], ...b] as Leg).filter((l: Leg) => l[0] && l[3] && l[0] !== l[3]);
 }
 
 const isoT = (s: unknown) => { const t = Date.parse(String(s ?? "").slice(0, 19) + "Z"); return Number.isFinite(t) && String(s).length >= 19 ? t / 1000 : null; };
@@ -127,7 +148,8 @@ export class LiveWorld extends DurableObject<LiveEnv> {
   private tracks: Track[] | null = null;
   private natAt = 0;
   private natBusy = false;
-  private known = new Map<string, [number, Route]>();   // callsign -> [time (0: queued), route or null]
+  private known = new Map<string, [number, Leg[] | null]>();   // callsign -> [time (0: queued), its legs or null]
+  private at = new Map<string, [number, Place]>();      // callsign -> [time, where it was last seen], for picking its leg
   private queue: string[] = [];
 
   constructor(ctx: DurableObjectState, env: LiveEnv) {
@@ -324,12 +346,30 @@ export class LiveWorld extends DurableObject<LiveEnv> {
    * known and the aircraft is roughly between the two, so the airport's arrivals list has every flight going there;
    * unknown ones are looked up in the background (after the page's asks) */
   private ends(ac: Row[]) {
+    this.note(ac.filter(r => !r[8]).map(r => [r[7], r[1], r[2], r[3], r[5] * 100, 0]));
     const known = this.routesGet(ac.filter(r => !r[8] && AIRLINE_CS.test(r[7])).map(r => r[7]), true);
     for (const r of ac) {
       const rt = !r[8] && known[r[7].toUpperCase()];
       if (!rt || rt[1] == null || rt[2] == null || rt[4] == null || rt[5] == null) continue;
       if (gcNm(r[1], r[2], rt[1], rt[2]) + gcNm(r[1], r[2], rt[4], rt[5]) <= gcNm(rt[1], rt[2], rt[4], rt[5]) * 1.3 + 80) r.push(rt[0], rt[3]);
     }
+  }
+
+  /** where aircraft are now, for picking the leg each is on (also sent by LiveFeeds) */
+  note(rows: [string, ...Place][]) {
+    const t = now();
+    for (const [cs, ...p] of rows) if (cs) this.at.set(cs.trim().toUpperCase(), [t, p]);
+    if (this.at.size > 40000) for (const [k, v] of this.at) if (t - v[0] >= 3600) this.at.delete(k);
+  }
+
+  /** the leg an aircraft is on, or null when it's on none of them, so a wrong route isn't passed on; its first when it
+   *  hasn't been seen lately */
+  private leg(cs: string, legs: Leg[] | null): Route {
+    const hit = this.at.get(cs);
+    if (!legs || !legs.length || !hit || now() - hit[0] > TTL) return legs?.[0] ?? null;
+    let best: Route = null, least = Infinity;
+    for (const l of legs) { const f = legFit(l, hit[1]); if (f !== null && f < least) { best = l; least = f; } }
+    return best;
   }
 
   /** /api/live/routes: known routes now; unknown ones are queued (a page's asks ahead of background ones) */
@@ -343,7 +383,7 @@ export class LiveWorld extends DurableObject<LiveEnv> {
       cs = cs.trim().toUpperCase();
       if (!/^[A-Z0-9]+$/.test(cs) || cs.length > 8) continue;
       const hit = this.known.get(cs);
-      if (hit && hit[0] && t - hit[0] < (hit[1] ? TTL : TTL_NONE)) out[cs] = hit[1];
+      if (hit && hit[0] && t - hit[0] < (hit[1] ? TTL : TTL_NONE)) out[cs] = this.leg(cs, hit[1]);
       else if (!(hit && hit[0] === 0)) {           // not already queued
         this.known.set(cs, [0, null]);
         if (background) this.queue.push(cs); else this.queue.unshift(cs);
@@ -378,7 +418,22 @@ export class LiveWorld extends DurableObject<LiveEnv> {
     if (this.queue.length) await this.ctx.storage.setAlarm(Date.now());
   }
 
-  private async lookupRoute(cs: string): Promise<Route | "retry"> {
+  /** a callsign's legs (often several a day, A-B-C or A-B-A): from Virtual Radar Server's standing data, as adsb.lol serves
+   *  it, else adsbdb.com's route. null: none known; "retry": network trouble (when it's only the first, adsbdb's will do) */
+  private async lookupRoute(cs: string): Promise<Leg[] | null | "retry"> {
+    let missed = false;
+    try {
+      const r = await fetch(`${VRS_URL}${cs.slice(0, 2)}/${cs}.json`, { headers: UA, signal: AbortSignal.timeout(6000) });
+      if (r.ok) { const legs = vrsLegs(await r.json()); if (legs.length) return legs; }
+      else { await r.body?.cancel(); missed = r.status !== 404; }
+    } catch {
+      missed = true;
+    }
+    const legs = await this.lookupAdsbdb(cs);
+    return legs === null && missed ? "retry" : legs;
+  }
+
+  private async lookupAdsbdb(cs: string): Promise<Leg[] | null | "retry"> {
     let fr: any;
     try {
       const r = await fetch(ROUTE_URL + cs, { headers: UA, signal: AbortSignal.timeout(6000) });
@@ -391,6 +446,6 @@ export class LiveWorld extends DurableObject<LiveEnv> {
     if (!fr || typeof fr !== "object" || Array.isArray(fr)) return null;
     const o = fr.origin || {}, d = fr.destination || {};
     if (!o.icao_code || !d.icao_code) return null;
-    return [o.icao_code, o.latitude ?? null, o.longitude ?? null, d.icao_code, d.latitude ?? null, d.longitude ?? null];
+    return [[o.icao_code, o.latitude ?? null, o.longitude ?? null, d.icao_code, d.latitude ?? null, d.longitude ?? null]];
   }
 }
