@@ -1,18 +1,17 @@
-// The ADS-B feed (adsb.lol) and its daily allowance, in one Durable Object, so everyone shares one fetch of a place
-// whichever Cloudflare location they're at. adsb.lol allows 500 requests a day per address without a key (asked through
-// livescope's relay, relay.ts: Cloudflare's own addresses are shared and used up), or a key's own allowance
-// (ADSBLOL_KEY, asked directly). To make that last:
+// The ADS-B feeds and their allowances, in one Durable Object, so everyone shares one fetch of a place whichever
+// Cloudflare location they're at: FlyItalyADSB (FLYITALYADSB_KEY; 30 requests a minute and 300,000 a month on its free
+// plan), and adsb.lol while that one is down or refusing (500 requests a day per address, asked through livescope's
+// relay, relay.ts: Cloudflare's own addresses are shared and used up).
 // - a fetch covers more than was asked (a 1° grid, 45 nm wider), so nearby airports and other zooms are cut out of it
-// - places on screen are refetched every 5 s at first, then ever more slowly as the day's allowance runs down, never
-//   so fast that it would run out; the page carries aircraft on along their tracks between reports
+// - places on screen are refetched every 5 s, slower when many are watched or an allowance runs short; the page carries
+//   aircraft on along their tracks between reports
 import { DurableObject } from "cloudflare:workers";
 import { gcNm, pyRound } from "../../scope/worker/src";
 import { areaKey, convert, HEX_RE, type Hit, MAX_NM, type Raw } from "./adsb";
 import { type RelayEnv, upstream } from "./relay";
 
-export interface FeedEnv extends RelayEnv { ADSBLOL_KEY?: string }
+export interface FeedEnv extends RelayEnv { FLYITALYADSB_KEY?: string }
 
-const SRC = "adsb.lol", BASE = "https://api.adsb.lol/v2";
 const FRESH_S = 5;          // a place is refetched at most this often
 const GAP_S = 0.4;          // and upstream requests are spaced at least this far apart overall
 const LATELY_S = 30;        // a place asked for within this long is being watched: answered at once, refetched meanwhile
@@ -24,7 +23,7 @@ const sleep = (s: number) => new Promise<void>(r => setTimeout(r, s * 1000));
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 120);
 
 type Key = [number, number, number];
-type Spot = { key: Key; at: number; asked: number; t: number; acs: Raw[]; ok: boolean; busy?: Promise<void> };
+type Spot = { key: Key; at: number; asked: number; t: number; src: string | null; acs: Raw[]; ok: boolean; busy?: Promise<void> };
 
 /** the place fetched for an area: a 1° grid, wide enough to hold the area wherever it is in its square */
 export function spotKey([lat, lon, nm]: Key): Key {
@@ -32,8 +31,49 @@ export function spotKey([lat, lon, nm]: Key): Key {
 }
 const covers = (s: Key, [lat, lon, nm]: Key) => gcNm(s[0], s[1], lat, lon) + nm <= s[2] + 0.5 || (nm === MAX_NM && s[2] === MAX_NM && gcNm(s[0], s[1], lat, lon) < 1);
 
-/** The day's allowance (adsb.lol counts days from 00:00 UTC): our own count, corrected by what its answers say. */
-export class Allowance {
+/** what a feed may still be asked */
+interface Budget {
+  readonly left: number;                   // requests that may go now
+  readonly gap: number;                    // seconds between refetches, all places together; Infinity when it's used up
+  spend(): void;
+  note(h: Headers): void;
+  save(): unknown;
+  load(d: any): void;
+}
+
+/** FlyItalyADSB's: 30 requests a minute (28 used, 22 of them for refetches), 300,000 a month as its X-FIA- headers say.
+ *  While the month's use is ahead of the calendar (with a tenth of it in hand), what's left is spread over the rest. */
+export class Monthly implements Budget {
+  private sent: number[] = [];
+  private month = "";
+  private used = 0;
+  private quota = 300000;
+
+  private roll() { const m = new Date().toISOString().slice(0, 7); if (m !== this.month) { this.month = m; this.used = 0; } }
+  get left() {
+    this.roll();
+    const t = now();
+    this.sent = this.sent.filter(s => t - s < 60);
+    return Math.max(0, Math.min(28 - this.sent.length, this.quota - this.used));
+  }
+  spend() { this.roll(); this.sent.push(now()); this.used++; }
+  note(h: Headers) {
+    const used = parseInt(h.get("X-FIA-Used-Month") ?? "", 10), quota = parseInt(h.get("X-FIA-Quota-Month") ?? "", 10);
+    if (Number.isFinite(used) && quota > 0) { this.roll(); this.used = used; this.quota = quota; }
+  }
+  get gap() {
+    this.roll();
+    if (this.used >= this.quota) return Infinity;
+    const d = new Date(), start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000, end = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000;
+    const ahead = this.used > this.quota * Math.min(0.98, (now() - start) / (end - start) + 0.1);
+    return Math.max(60 / 22, ahead ? (end - now()) / (this.quota - this.used) : 0);
+  }
+  save() { return { month: this.month, used: this.used, quota: this.quota }; }
+  load(d: any) { this.month = d.month; this.used = d.used; this.quota = d.quota; }
+}
+
+/** adsb.lol's day (from 00:00 UTC): our own count, corrected by what its answers say. */
+export class Allowance implements Budget {
   day = 0;
   used = 0;
   constructor(public limit: number) {}
@@ -56,69 +96,101 @@ export class Allowance {
     const l = this.left, low = Math.max(0, 1 - l / (this.limit / 2));
     return l ? Math.max(FRESH_S, Math.min(FRESH_S * this.limit, this.reset) / l, (low * low * this.reset) / l) : Infinity;
   }
+  save() { return { day: this.day, used: this.used, limit: this.limit }; }
+  load(d: any) { this.day = d.day; this.used = d.used; this.limit = d.limit; }
+}
+
+class Feed {
+  until = 0;                               // refused or failing: left alone until
+  private fails = 0;                       // in a row
+  err = "";
+  private slot = 0;                        // when its next request may go
+  constructor(public name: string, private area: string, private hex: string, public budget: Budget,
+              private headers: Record<string, string>, private get: (url: string, init: RequestInit) => Promise<Response>) {}
+
+  get up() { return now() >= this.until && this.budget.left > 0; }
+  areaUrl([lat, lon, nm]: Key) { return this.area.replace("{lat}", lat.toFixed(1)).replace("{lon}", lon.toFixed(1)).replace("{nm}", String(nm)); }
+  hexUrl(hx: string) { return this.hex + encodeURIComponent(hx); }
+
+  /** [records, feed time], or an error */
+  async ask(url: string): Promise<[Raw[], number]> {
+    const wait = this.slot - now();
+    this.slot = Math.max(now(), this.slot) + GAP_S;
+    this.budget.spend();
+    if (wait > 0) await sleep(wait);
+    try {
+      const r = await this.get(url, { headers: { "User-Agent": "livescope/1 (livescope.kyleboas.com)", ...this.headers }, signal: AbortSignal.timeout(5000), redirect: "manual" });
+      this.budget.note(r.headers);
+      if (!r.ok) {
+        await r.body?.cancel();
+        const retry = (r.headers.get("Retry-After") || r.headers.get("X-RateLimit-Reset") || "").trim();
+        if (r.status === 429) this.until = now() + (/^\d+$/.test(retry) ? Math.min(DAY, Math.max(5, Number(retry))) : 60);
+        if (r.status === 401 || r.status === 403) this.until = now() + 600;      // a bad key, or refused
+        throw new Error("HTTP " + r.status);
+      }
+      const d = (await r.json()) as any, t = d.now || now();
+      this.err = "";
+      this.fails = 0;
+      return [d.ac || d.aircraft || [], t > 1e11 ? t / 1000 : t];      // ms or s
+    } catch (e) {
+      this.err = msg(e);
+      this.until = Math.max(this.until, now() + Math.min(300, 5 * 2 ** this.fails++));   // 5 s, 10 s … 5 min
+      console.log(`livescope: ${this.name}: ${this.err}, left alone for ${Math.round(this.until - now())} s`);
+      throw e;
+    }
+  }
 }
 
 export class LiveFeeds extends DurableObject<FeedEnv> {
   private spots = new Map<string, Spot>();
   private raw = new Map<string, Hit>();                   // hex -> the feed's latest record, for one aircraft's card
-  private day: Allowance;
-  private slot = 0;                                       // when the next upstream request may go
-  private until = 0;                                      // refused (429, 401, 403): left alone until
-  private err = "";
+  private feeds: Feed[] = [];                             // in the order they're asked
 
   constructor(ctx: DurableObjectState, env: FeedEnv) {
     super(ctx, env);
-    this.day = new Allowance(env.ADSBLOL_KEY ? 1000 : 500);
-    ctx.blockConcurrencyWhile(async () => {
-      const s = await ctx.storage.get<{ day: number; used: number; limit: number; until: number; keyed: boolean }>("day");
-      if (s && s.keyed === !!env.ADSBLOL_KEY) { this.day.day = s.day; this.day.used = s.used; this.day.limit = s.limit; this.until = s.until; }
+    if (env.FLYITALYADSB_KEY) {
+      const base = "https://api.flyitalyadsb.com/api/aircraft/v2";
+      this.feeds.push(new Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/", new Monthly(),
+        { "X-Api-Key": env.FLYITALYADSB_KEY.trim() }, (u, i) => fetch(u, i)));
+    }
+    this.feeds.push(new Feed("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}", "https://api.adsb.lol/v2/hex/", new Allowance(500),
+      {}, (u, i) => upstream(env, u, i)));
+    ctx.blockConcurrencyWhile(async () => {               // the counts and pauses outlive the object, which stops when nobody looks
+      for (const f of this.feeds) {
+        const d = await ctx.storage.get<{ until: number; budget: unknown }>("feed:" + f.name);
+        if (d) { f.until = d.until; f.budget.load(d.budget); }
+      }
     });
   }
 
-  private save() {
-    const { day, used, limit } = this.day;
-    this.ctx.waitUntil(this.ctx.storage.put("day", { day, used, limit, until: this.until, keyed: !!this.env.ADSBLOL_KEY }));
+  /** the feed in use: the first neither left alone nor used up. One only out of requests for this minute still counts: the
+   *  backup's small allowance is for when it's down */
+  private get inUse() { return this.feeds.find(f => now() >= f.until && f.budget.gap < Infinity); }
+
+  private why() {
+    return this.feeds.map(f => `${f.name}: ${f.err || (f.budget.left ? "left alone for now" : "allowance used up")}`).join("; ");
   }
 
-  private why() { return this.day.left ? this.err : "today's adsb.lol allowance is used up"; }
-
-  /** [records, feed time] from the feed, or an error */
-  private async ask(path: string): Promise<[Raw[], number]> {
-    const refuse = (e: string) => { this.err = `${SRC}: ${e}`; throw new Error(e); };
-    if (!this.day.left) refuse("allowance used up");
-    if (now() < this.until) throw new Error("left alone");
-    const wait = this.slot - now();
-    this.slot = Math.max(now(), this.slot) + GAP_S;
-    this.day.spend();
-    if (wait > 0) await sleep(wait);
-    const headers: Record<string, string> = { "User-Agent": "livescope/1 (livescope.kyleboas.com)" };
-    const key = this.env.ADSBLOL_KEY, init: RequestInit = { headers, signal: AbortSignal.timeout(5000), redirect: "manual" };
-    if (key) headers["x-api-key"] = key;
-    try {
-      const r = await (key ? fetch(BASE + path, init) : upstream(this.env, BASE + path, init));
-      this.day.note(r.headers);
-      if (!r.ok) {
-        await r.body?.cancel();
-        const retry = (r.headers.get("Retry-After") || r.headers.get("X-RateLimit-Reset") || "").trim();
-        const pause = r.status === 429 ? (/^\d+$/.test(retry) ? Math.min(DAY, Math.max(5, Number(retry))) : 60)
-          : r.status === 401 || r.status === 403 ? 600 : 0;            // a bad key, or refused: try again in 10 minutes
-        if (pause) { this.until = now() + pause; console.log(`livescope: ${SRC} answered HTTP ${r.status}, left alone for ${pause} s`); }
-        throw new Error("HTTP " + r.status);
+  /** from the first feed that answers: [its name, records, feed time], or null */
+  private async ask(url: (f: Feed) => string): Promise<[string, Raw[], number] | null> {
+    for (const f of this.feeds) {
+      if (!f.up) continue;
+      try {
+        const [acs, t] = await f.ask(url(f));
+        this.keepRaw(f.name, acs, t);
+        return [f.name, acs, t];
+      } catch { /* the next feed */ } finally {
+        this.ctx.waitUntil(this.ctx.storage.put("feed:" + f.name, { until: f.until, budget: f.budget.save() }));
       }
-      const d = (await r.json()) as any, t = d.now || now(), at = t > 1e11 ? t / 1000 : t;      // ms or s
-      this.err = "";
-      this.keepRaw(d.ac || [], at);
-      return [d.ac || [], at];
-    } catch (e) {
-      return refuse(msg(e)) as never;
-    } finally { this.save(); }
+    }
+    return null;
   }
 
-  /** seconds a place waits between fetches: the allowance's gap, times the places being watched */
+  /** seconds a place waits between fetches: the gap of the feed in use, times the places being watched */
   private every() {
     let n = 0;
     for (const s of this.spots.values()) if (now() - s.asked < LATELY_S) n++;
-    return Math.max(FRESH_S, this.day.gap * Math.max(1, n));
+    return Math.max(FRESH_S, (this.inUse?.budget.gap ?? 0) * Math.max(1, n));
   }
 
   /** an area's traffic, cut out of a place fetched lately: at once while it's being watched, else after WAIT_S at most */
@@ -127,7 +199,7 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     let s: Spot | undefined;
     for (const o of this.spots.values()) if (covers(o.key, key) && (!s || o.at > s.at)) s = o;   // the latest that holds it
     if (!s) {
-      s = { key: spotKey(key), at: 0, asked: 0, t: now(), acs: [], ok: false };
+      s = { key: spotKey(key), at: 0, asked: 0, t: now(), src: null, acs: [], ok: false };
       this.spots.set(s.key.join(","), s);
       if (this.spots.size > MAX_SPOTS) {
         const old = [...this.spots].filter(([, o]) => o !== s && !o.busy).sort((a, b) => a[1].asked - b[1].asked)[0];
@@ -136,7 +208,7 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     }
     const watched = s.at > 0 && now() - s.asked < LATELY_S;
     s.asked = now();
-    if (!s.busy && now() - s.at >= (s.ok || !s.at ? this.every() : Math.min(60, this.every())) && now() >= this.until) {
+    if (!s.busy && now() - s.at >= (s.ok || !s.at ? this.every() : Math.min(60, this.every())) && this.feeds.some(f => f.up)) {
       const p = s;
       p.busy = this.fetchSpot(p).finally(() => { p.busy = undefined; });
       this.ctx.waitUntil(p.busy);
@@ -146,11 +218,11 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
   }
 
   private async fetchSpot(s: Spot) {
-    const str = (x: number) => x.toFixed(1);
-    try {
-      [s.acs, s.t] = await this.ask(`/point/${str(s.key[0])}/${str(s.key[1])}/${s.key[2]}`);
-      s.ok = true;
-    } catch { s.ok = false; }
+    const f = this.inUse;
+    if (s.ok && f && !f.up) return;        // it has an answer: it waits for the minute's next request
+    const got = await this.ask(f => f.areaUrl(s.key));
+    s.ok = !!got;
+    if (got) [s.src, s.acs, s.t] = got;
     s.at = now();
   }
 
@@ -160,15 +232,15 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
       const o = convert(a, s.t, key[0], key[1]);
       if (o && o.dist <= key[2] && (!seen.has(o.id) || o.ts > seen.get(o.id)!.ts)) seen.set(o.id, o);
     }
-    const st: Raw = { ok: s.ok, t: s.t, src: s.acs.length || s.ok ? SRC : null, center: [key[0], key[1]], nm: key[2], aircraft: [...seen.values()] };
+    const st: Raw = { ok: s.ok, t: s.t, src: s.src, center: [key[0], key[1]], nm: key[2], aircraft: [...seen.values()] };
     if (!s.ok) st.err = this.why();
     return st;
   }
 
-  private keepRaw(acs: Raw[], t: number) {
+  private keepRaw(src: string, acs: Raw[], t: number) {
     for (const a of acs) {
       const hx = String(a.hex || "").toLowerCase(), at = t - (a.seen || 0), old = this.raw.get(hx);
-      if (hx && (!old || at >= old[0])) { this.raw.delete(hx); this.raw.set(hx, [at, SRC, a]); }
+      if (hx && (!old || at >= old[0])) { this.raw.delete(hx); this.raw.set(hx, [at, src, a]); }
     }
     for (const hx of this.raw.keys()) { if (this.raw.size <= MAX_RAW) break; this.raw.delete(hx); }   // the longest unseen first
   }
@@ -178,7 +250,7 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     if (!HEX_RE.test(hx)) return null;
     const hit = this.raw.get(hx);
     if (hit && now() - hit[0] <= RECORD_S) return hit;
-    if (now() >= this.until && this.day.left) await this.ask("/hex/" + encodeURIComponent(hx)).catch(() => {});
+    await this.ask(f => f.hexUrl(hx));
     return this.raw.get(hx) ?? null;
   }
 }
