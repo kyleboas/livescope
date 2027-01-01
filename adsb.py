@@ -122,6 +122,13 @@ def area_key(lat, lon, nm):
     return round(lat, 3), round(lon, 3), nm
 
 
+def pointing(a):
+    """the direction to draw an aircraft in, or None when the feed gives none: its track, but stopped (2 kt or less, where
+    the page doesn't move it on either) its heading. Many parked aircraft send neither"""
+    trk, head = a.get("track"), a.get("true_heading")
+    return head if head is not None and (trk is None or round(a.get("gs") or 0) <= 2) else trk
+
+
 def convert(a, now, lat0, lon0):
     lat, lon = a.get("lat"), a.get("lon")
     if lat is None or lon is None or (a.get("seen_pos") or 0) > 60:
@@ -136,9 +143,10 @@ def convert(a, now, lat0, lon0):
     em = a.get("emergency") or "none"
     emer = sq if sq in EMERG else (em.upper() if em != "none" else "")
     hexid = (a.get("hex") or "").lower()
+    hdg = pointing(a)
     cs = (a.get("flight") or "").strip() or a.get("r") or hexid.upper()
     return {"id": hexid or cs, "cs": cs, "hex": hexid, "lat": round(lat, 5), "lon": round(lon, 5), "alt": int(alt),
-            "gs": round(a.get("gs") or 0), "hdg": round(a.get("track", a.get("true_heading", 0)) or 0, 1),
+            "gs": round(a.get("gs") or 0), "hdg": round(hdg or 0, 1), **({"nohdg": 1} if hdg is None else {}),
             "vs": int(a.get("baro_rate", a.get("geom_rate", 0)) or 0), "type": a.get("t") or "", "reg": a.get("r") or "",
             "sq": sq, "air": not ground, "ground": ground, "emer": emer, "cat": a.get("category") or "",
             "ts": round(now - (a.get("seen_pos") or 0), 2), "dist": round(gc_nm(lat0, lon0, lat, lon), 1)}
