@@ -15,6 +15,7 @@ export interface FeedEnv extends RelayEnv { FLYITALYADSB_KEY?: string }
 
 const FRESH_S = 5;          // a place is refetched at most this often
 const GAP_S = 0.4;          // a feed's requests are spaced at least this far apart
+const SOON_S = 0.3;         // a new place whose first feed can't be asked this soon is asked of its stand-in instead
 const LATELY_S = 30;        // a place asked for within this long is being watched: answered at once, refetched meanwhile
 const WAIT_S = 6;           // the longest an ask waits for a fetch: then it gets what there is
 const RECORD_S = 120;       // one aircraft's record is asked for by itself only when no fetch had it for this long
@@ -118,7 +119,11 @@ class Feed {
   err = "";
   private slot = 0;                        // when its next request may go
   constructor(public name: string, private area: string, private hex: string, public budget: Budget,
-              private headers: Record<string, string>, private get: (url: string, init: RequestInit) => Promise<Response>, private space = GAP_S) {}
+              private headers: Record<string, string>, private get: (url: string, init: RequestInit) => Promise<Response>, private space = GAP_S,
+              readonly standin = false) {}            // standin: may answer a new place while the first feed is only waiting its turn
+
+  /** seconds until its next request may go */
+  get wait() { return this.slot - now(); }
 
   get up() { return now() >= this.until && this.budget.left > 0; }
   areaUrl([lat, lon, nm]: Key) { return this.area.replace("{lat}", lat.toFixed(1)).replace("{lon}", lon.toFixed(1)).replace("{nm}", String(nm)); }
@@ -166,7 +171,7 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     if (env.FLYITALYADSB_KEY) {
       const base = "https://api.flyitalyadsb.com/api/aircraft/v2";
       this.feeds.push(new Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/", new Monthly(),
-        { "X-Api-Key": env.FLYITALYADSB_KEY.trim() }, (u, i) => fetch(u, i)));
+        { "X-Api-Key": env.FLYITALYADSB_KEY.trim() }, (u, i) => fetch(u, i), GAP_S, true));
     }
     this.feeds.push(new Feed("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}", "https://api.adsb.lol/v2/hex/", new Allowance(500),
       {}, (u, i) => upstream(env, u, i)));
@@ -188,9 +193,9 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
 
   /** from the first feed that answers: [its name, records, feed time], or null; undefined when none did and one wasn't asked
    *  because `due` says it's too soon for its allowance */
-  private async ask(url: (f: Feed) => string, due = (_f: Feed) => true): Promise<[string, Raw[], number] | null | undefined> {
+  private async ask(url: (f: Feed) => string, due = (_f: Feed) => true, feeds = this.feeds): Promise<[string, Raw[], number] | null | undefined> {
     let early = false;
-    for (const f of this.feeds) {
+    for (const f of feeds) {
       if (!f.up) continue;
       if (!due(f)) { early = true; continue; }
       try {
@@ -235,11 +240,18 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     return this.cut(s, key);
   }
 
+  /** the feeds in the order a new place asks them: several asked at once (a split scope opening) don't queue for adsb.fi's
+   *  request a second: FlyItalyADSB answers those, and adsb.fi's own answer follows with the refetch */
+  private forNew() {
+    const [a, b, ...rest] = this.feeds;
+    return a.up && a.wait > SOON_S && b.standin && b.up && b.budget.gap < 5 ? [b, a, ...rest] : this.feeds;
+  }
+
   private async fetchSpot(s: Spot) {
     const f = this.inUse;
     if (s.ok && f && !f.up) return;        // it has an answer: it waits for the minute's next request
     // (a feed tried again that's still down doesn't bring the next one's turn forward)
-    const age = s.ok ? now() - s.at : Infinity, got = await this.ask(f => f.areaUrl(s.key), f => age >= this.every(f));
+    const age = s.ok ? now() - s.at : Infinity, got = await this.ask(f => f.areaUrl(s.key), f => age >= this.every(f), s.ok ? this.feeds : this.forNew());
     if (got === undefined) return;
     s.ok = !!got;
     if (got) [s.src, s.acs, s.t] = got;

@@ -24,6 +24,7 @@ MAX_NM = 250
 FRESH_S = 5.0          # an area's traffic is refetched at most this often
 GAP_S = 0.4            # and upstream requests are spaced at least this far apart overall
 STALE_S = 30.0         # an area asked within this long is answered at once from its last answer while it's refetched
+SOON_S = 0.3           # a new area whose first feed can't be asked this soon is asked of its stand-in instead (Feed.standin)
 WAIT_S = 6.0           # the longest an ask waits for a fetch (about one feed's timeout): then it gets what there is
 EMERG = ("7500", "7600", "7700")
 OWNER_URL = "https://api.adsbdb.com/v0/aircraft/{}"
@@ -50,8 +51,9 @@ class Feed:
     while the month's use runs ahead of its quota (FlyItalyADSB says both in each answer's X-FIA- headers), and a feed
     that answers 429 is left alone until its Retry-After."""
 
-    def __init__(self, name, area, hexurl, per_min, refetch, headers=None, gap=0.0):
+    def __init__(self, name, area, hexurl, per_min, refetch, headers=None, gap=0.0, standin=False):
         self.gap, self.slot = gap, -1e9     # seconds between its requests, and when the next may go (monotonic)
+        self.standin = standin     # may answer a new area while the first feed is only waiting its turn
         self.name, self.area, self.hexurl = name, area, hexurl
         self.per_min, self.refetch = per_min, refetch
         self.headers = {"User-Agent": "livescope/1", **(headers or {})}
@@ -113,7 +115,7 @@ def feeds():
     out = [Feed("adsb.fi", base + "/v3/lat/{lat}/lon/{lon}/dist/{nm}", base + "/v2/hex/{}", 50, 45, gap=1.1)]
     if key:
         base = "https://api.flyitalyadsb.com/api/aircraft/v2"
-        out.append(Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/{}", 28, 22, {"X-Api-Key": key}))
+        out.append(Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/{}", 28, 22, {"X-Api-Key": key}, standin=True))
     out.append(Feed("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}", "https://api.adsb.lol/v2/hex/{}", 30, 30))
     return out
 
@@ -173,7 +175,12 @@ class Traffic:
         self.lookup = Lookup()
 
     def fetch(self, lat, lon, nm):
-        for f in self.feeds:
+        """a new area's traffic, from the first feed that answers. Several asked at once (a split scope opening) don't queue
+        for adsb.fi's request a second: FlyItalyADSB answers those, and adsb.fi's own answer follows with the refetch"""
+        feeds = self.feeds
+        if feeds[0].slot - time.monotonic() > SOON_S and len(feeds) > 1 and feeds[1].standin and not feeds[1].ahead:
+            feeds = [feeds[1], feeds[0], *feeds[2:]]
+        for f in feeds:
             if not f.take():
                 continue
             try:
