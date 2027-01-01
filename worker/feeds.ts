@@ -1,7 +1,8 @@
 // The ADS-B feeds and their allowances, in one Durable Object, so everyone shares one fetch of a place whichever
-// Cloudflare location they're at: FlyItalyADSB (FLYITALYADSB_KEY; 30 requests a minute and 300,000 a month on its free
-// plan), and adsb.lol while that one is down or refusing (500 requests a day per address, asked through livescope's
-// relay, relay.ts: Cloudflare's own addresses are shared and used up).
+// Cloudflare location they're at: adsb.fi (a request a second; personal, non-commercial use only, so the site is private).
+// While it's down or refusing, FlyItalyADSB (FLYITALYADSB_KEY; 30 requests a minute and 300,000 a month on its free plan;
+// most aircraft on the ground come without speed and heading), then adsb.lol (500 requests a day per address). adsb.fi and
+// adsb.lol are asked through livescope's relay (relay.ts): they refuse or limit Cloudflare's own addresses.
 // - a fetch covers more than was asked (a 1° grid, 45 nm wider), so nearby airports and other zooms are cut out of it
 // - places on screen are refetched every 5 s, slower when many are watched or an allowance runs short; the page carries
 //   aircraft on along their tracks between reports
@@ -13,7 +14,7 @@ import { type RelayEnv, upstream } from "./relay";
 export interface FeedEnv extends RelayEnv { FLYITALYADSB_KEY?: string }
 
 const FRESH_S = 5;          // a place is refetched at most this often
-const GAP_S = 0.4;          // and upstream requests are spaced at least this far apart overall
+const GAP_S = 0.4;          // a feed's requests are spaced at least this far apart
 const LATELY_S = 30;        // a place asked for within this long is being watched: answered at once, refetched meanwhile
 const WAIT_S = 6;           // the longest an ask waits for a fetch: then it gets what there is
 const RECORD_S = 120;       // one aircraft's record is asked for by itself only when no fetch had it for this long
@@ -39,6 +40,17 @@ interface Budget {
   note(h: Headers): void;
   save(): unknown;
   load(d: any): void;
+}
+
+/** adsb.fi's: a request a second (Feed spaces them), 50 a minute used, 45 of them for refetches */
+export class Minute implements Budget {
+  private sent: number[] = [];
+  readonly gap = 60 / 45;
+  get left() { const t = now(); this.sent = this.sent.filter(s => t - s < 60); return 50 - this.sent.length; }
+  spend() { this.sent.push(now()); }
+  note() {}
+  save() { return null; }
+  load() {}
 }
 
 /** FlyItalyADSB's: 30 requests a minute (28 used, 22 of them for refetches), 300,000 a month as its X-FIA- headers say.
@@ -106,7 +118,7 @@ class Feed {
   err = "";
   private slot = 0;                        // when its next request may go
   constructor(public name: string, private area: string, private hex: string, public budget: Budget,
-              private headers: Record<string, string>, private get: (url: string, init: RequestInit) => Promise<Response>) {}
+              private headers: Record<string, string>, private get: (url: string, init: RequestInit) => Promise<Response>, private space = GAP_S) {}
 
   get up() { return now() >= this.until && this.budget.left > 0; }
   areaUrl([lat, lon, nm]: Key) { return this.area.replace("{lat}", lat.toFixed(1)).replace("{lon}", lon.toFixed(1)).replace("{nm}", String(nm)); }
@@ -115,7 +127,7 @@ class Feed {
   /** [records, feed time], or an error */
   async ask(url: string): Promise<[Raw[], number]> {
     const wait = this.slot - now();
-    this.slot = Math.max(now(), this.slot) + GAP_S;
+    this.slot = Math.max(now(), this.slot) + this.space;
     this.budget.spend();
     if (wait > 0) await sleep(wait);
     try {
@@ -148,6 +160,9 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
 
   constructor(ctx: DurableObjectState, env: FeedEnv) {
     super(ctx, env);
+    const fi = "https://opendata.adsb.fi/api";
+    this.feeds.push(new Feed("adsb.fi", fi + "/v3/lat/{lat}/lon/{lon}/dist/{nm}", fi + "/v2/hex/", new Minute(), {},
+      (u, i) => upstream(env, u, i), 1.1));
     if (env.FLYITALYADSB_KEY) {
       const base = "https://api.flyitalyadsb.com/api/aircraft/v2";
       this.feeds.push(new Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/", new Monthly(),
@@ -171,10 +186,13 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
     return this.feeds.map(f => `${f.name}: ${f.err || (f.budget.left ? "left alone for now" : "allowance used up")}`).join("; ");
   }
 
-  /** from the first feed that answers: [its name, records, feed time], or null */
-  private async ask(url: (f: Feed) => string): Promise<[string, Raw[], number] | null> {
+  /** from the first feed that answers: [its name, records, feed time], or null; undefined when none did and one wasn't asked
+   *  because `due` says it's too soon for its allowance */
+  private async ask(url: (f: Feed) => string, due = (_f: Feed) => true): Promise<[string, Raw[], number] | null | undefined> {
+    let early = false;
     for (const f of this.feeds) {
       if (!f.up) continue;
+      if (!due(f)) { early = true; continue; }
       try {
         const [acs, t] = await f.ask(url(f));
         this.keepRaw(f.name, acs, t);
@@ -183,14 +201,14 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
         this.ctx.waitUntil(this.ctx.storage.put("feed:" + f.name, { until: f.until, budget: f.budget.save() }));
       }
     }
-    return null;
+    return early ? undefined : null;
   }
 
   /** seconds a place waits between fetches: the gap of the feed in use, times the places being watched */
-  private every() {
+  private every(f = this.inUse) {
     let n = 0;
     for (const s of this.spots.values()) if (now() - s.asked < LATELY_S) n++;
-    return Math.max(FRESH_S, (this.inUse?.budget.gap ?? 0) * Math.max(1, n));
+    return Math.max(FRESH_S, (f?.budget.gap ?? 0) * Math.max(1, n));
   }
 
   /** an area's traffic, cut out of a place fetched lately: at once while it's being watched, else after WAIT_S at most */
@@ -220,7 +238,9 @@ export class LiveFeeds extends DurableObject<FeedEnv> {
   private async fetchSpot(s: Spot) {
     const f = this.inUse;
     if (s.ok && f && !f.up) return;        // it has an answer: it waits for the minute's next request
-    const got = await this.ask(f => f.areaUrl(s.key));
+    // (a feed tried again that's still down doesn't bring the next one's turn forward)
+    const age = s.ok ? now() - s.at : Infinity, got = await this.ask(f => f.areaUrl(s.key), f => age >= this.every(f));
+    if (got === undefined) return;
     s.ok = !!got;
     if (got) [s.src, s.acs, s.t] = got;
     s.at = now();

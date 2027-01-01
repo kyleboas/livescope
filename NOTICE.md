@@ -3,7 +3,7 @@
 livescope's code is MIT-licensed (see LICENSE). It runs on [scope](https://github.com/kyleboas/scope), whose NOTICE covers the
 map, airport, procedure, ground-map, ATIS and METAR data. livescope's own data sources, fetched at run time and not stored:
 
-- **Live positions** from FlyItalyADSB (<https://flyitalyadsb.com>, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), else adsb.lol (ODbL).
+- **Live positions** from adsb.fi (<https://adsb.fi>, personal, non-commercial use only), else FlyItalyADSB (<https://flyitalyadsb.com>, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), else adsb.lol (ODbL).
 - **The worldwide picture** from The OpenSky Network (<https://opensky-network.org>, non-commercial use).
 - **Scheduled routes** from Virtual Radar Server's standing data (<https://github.com/vradarserver/standing-data>, CC0), as served by adsb.lol,
   else from adsbdb.com.

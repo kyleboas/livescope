@@ -2,7 +2,7 @@
 
 A watch-only, STARS-style scope of real-world air traffic, live at https://livescope.kyleboas.com.
 
-ADS-B positions come from FlyItalyADSB (with a free key), else adsb.lol. The feeds cover up to 250 nm around the
+ADS-B positions come from adsb.fi (personal, non-commercial use only), else FlyItalyADSB (with a free key), else adsb.lol. The feeds cover up to 250 nm around the
 middle of the view, and positions are eased between reports. You can zoom out to an orthographic globe,
 or search for any airport by ICAO, IATA or name. Close in, runways are drawn to scale.
 
@@ -96,7 +96,7 @@ python3 scope/server.py livescope --port 8799     # Python 3.10+, standard libra
 ```
 
 Then open http://localhost:8799. Optional: `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` for the faster worldwide picture, and
-`FLYITALYADSB_KEY` (free at https://flyitalyadsb.com/data/api/) for the traffic: without it only adsb.lol is asked, 500 times a day at most.
+`FLYITALYADSB_KEY` (free at https://flyitalyadsb.com/data/api/) for the traffic while adsb.fi is down.
 
 On a server, `deploy/install-service.sh` installs it as a locked-down system service that takes the FlyItalyADSB
 key and OpenSky client from agent-secrets (`sudo secret livescope flyitalyadsb-key`, `opensky-client-id` and
@@ -107,11 +107,11 @@ push to GitHub deploys.
 
 livescope also runs as a Cloudflare Worker (`worker/`, `wrangler.jsonc`): scope's Worker with livescope's providers in
 TypeScript, giving the same answers as the Python. The ADS-B feeds run in one Durable Object
-(`worker/feeds.ts`, `LiveFeeds`), so everyone shares one fetch of a place and one allowance: FlyItalyADSB (the Worker's
-secret `FLYITALYADSB_KEY`), with adsb.lol behind it for when it's down. The OpenSky world with its ocean estimates, and adsbdb routes, run in one
+(`worker/feeds.ts`, `LiveFeeds`), so everyone shares one fetch of a place and one allowance: adsb.fi, and for when it's down FlyItalyADSB (the Worker's
+secret `FLYITALYADSB_KEY`), then adsb.lol. The OpenSky world with its ocean estimates, and adsbdb routes, run in one
 Durable Object (`worker/world.ts`, `LiveWorld`), so there is one snapshot and one budget for everyone; it keeps the
 last snapshot and the estimated aircraft in its storage, so it starts with the world to show. ACARS and LiveATC are
-`worker/acars.ts` and `worker/liveatc.ts`. adsb.lol rate-limits Cloudflare's shared addresses, and OpenSky's login refuses them, so
+`worker/acars.ts` and `worker/liveatc.ts`. adsb.fi and OpenSky's login refuse Cloudflare's addresses, and adsb.lol rate-limits them, so
 those requests go through a small relay on coding (`relay/relay.py`, installed with `sudo bash deploy/install-relay.sh`):
 the Worker reaches it over Workers VPC (the `RELAY` binding, a VPC service on a tunnel of its own, livescope-relay, run on coding as livescope-relay-tunnel.service, so it has no
 public hostname), every request carries a shared key (`RELAY_KEY`), and it only fetches those feeds' URLs. The OpenSky client is the Worker's secrets `OPENSKY_CLIENT_ID` and
@@ -130,7 +130,7 @@ cd livescope && npx wrangler dev
 deploy/        install-service.sh: the system service, its secrets and auto-deploy; install-relay.sh: the relay's service and its tunnel
 relay/         relay.py: fetches the feeds that refuse Cloudflare, for the Worker (Workers VPC only, keyed, allowlisted)
 site.py        the site's settings and which providers it uses
-adsb.py        ADS-B traffic (FlyItalyADSB, adsb.lol), OpenSky world + ocean estimates (North Atlantic Tracks), routes
+adsb.py        ADS-B traffic (adsb.fi, FlyItalyADSB, adsb.lol), OpenSky world + ocean estimates (North Atlantic Tracks), routes
 hazards.py     SIGMETs, G-AIRMETs, CWAs and PIREPs (aviationweather.gov) for the weather layers
 acars.py       ACARS messages for the aircraft card, from airframes.io
 liveatc.py     finds the LiveATC.net feed for a frequency in the airport card

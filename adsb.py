@@ -50,7 +50,8 @@ class Feed:
     while the month's use runs ahead of its quota (FlyItalyADSB says both in each answer's X-FIA- headers), and a feed
     that answers 429 is left alone until its Retry-After."""
 
-    def __init__(self, name, area, hexurl, per_min, refetch, headers=None):
+    def __init__(self, name, area, hexurl, per_min, refetch, headers=None, gap=0.0):
+        self.gap, self.slot = gap, -1e9     # seconds between its requests, and when the next may go (monotonic)
         self.name, self.area, self.hexurl = name, area, hexurl
         self.per_min, self.refetch = per_min, refetch
         self.headers = {"User-Agent": "livescope/1", **(headers or {})}
@@ -81,6 +82,10 @@ class Feed:
 
     def ask(self, url, timeout=5):
         """(records, feed time) from one of this feed's URLs"""
+        with self.lock:
+            at = max(time.monotonic(), self.slot)
+            self.slot = at + self.gap
+        time.sleep(max(0.0, at - time.monotonic()))
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=self.headers), timeout=timeout) as r:
                 self.month(r.headers)
@@ -101,9 +106,11 @@ class Feed:
 
 
 def feeds():
-    """the feeds in the order they're asked: FlyItalyADSB when there's a key for it (30 requests a minute and 300,000 a
-    month on its free plan), then adsb.lol (500 a day without a key)"""
-    key, out = credential("flyitalyadsb-key"), []
+    """the feeds in the order they're asked: adsb.fi (a request a second; personal, non-commercial use only, so the site is
+    private), then, for when it's down, FlyItalyADSB when there's a key for it (30 requests a minute and 300,000 a month on
+    its free plan; most aircraft on the ground come without speed and heading), then adsb.lol (500 a day without a key)"""
+    key, base = credential("flyitalyadsb-key"), "https://opendata.adsb.fi/api"
+    out = [Feed("adsb.fi", base + "/v3/lat/{lat}/lon/{lon}/dist/{nm}", base + "/v2/hex/{}", 50, 45, gap=1.1)]
     if key:
         base = "https://api.flyitalyadsb.com/api/aircraft/v2"
         out.append(Feed("FlyItalyADSB", base + "/lat/{lat}/lon/{lon}/dist/{nm}", base + "/hex/{}", 28, 22, {"X-Api-Key": key}))
